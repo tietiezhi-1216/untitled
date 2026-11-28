@@ -28,7 +28,7 @@
 
    PR 已建成时，使用 `--pr <编号>` 代替 `--body-file` 来恢复等待。默认等待 45 分钟，可用 `--wait-minutes` 调整。遇到 Draft、暂停标签、冲突、失败检查或发布阻塞时，命令报出相应的 PR 或 Actions 链接，并保留 worktree。新版本的正式发布只在明确满足相应渠道条件后进行。
 
-4. **核对合并和独立发布。** 收尾命令要求 PR 已是 `MERGED`、目标为 main，且 GitHub 报告的合并提交已进入 `origin/main`。自动发布基于这一提交重新运行 CI，按宿主和插件自己的版本分别发包。收尾命令实际下载相应的独立 ZIP 和 `SHA256SUMS.txt`，核对标签提交与 SHA-256。流程、文档或目录条目的改动完成源码交付即可。宿主发行及签名配置见 [独立发布宿主与插件](DEVELOPMENT.md#独立发布宿主与插件)。
+4. **核对合并和独立发布。** 收尾命令要求 PR 已是 `MERGED`、目标为 main，且 GitHub 报告的合并提交已进入 `origin/main`。自动发布按该 SHA 计划宿主和插件各自的版本。计划中有新版本时重跑 CI，签名待发布的宿主，分别发包。收尾命令实际下载相应的独立 ZIP 和 `SHA256SUMS.txt`，核对标签提交与 SHA-256。纯流程、文档或目录条目的改动按空发布计划交付。宿主发行及签名配置见 [独立发布宿主与插件](DEVELOPMENT.md#独立发布宿主与插件)。
 
 5. **清理任务 worktree 并同步 main。** 对直接由 Git 创建的任务 worktree，收尾命令检查两边的状态，在 Git common directory 下的 `untitled-delivery/` 保存交付记录与任务 `dist/`，再执行普通的 `git worktree remove` 和 `git pull --ff-only origin main`。待清理分支、HEAD、未提交数据或 main 快进条件有变化时，保留现场并报告。对 Codex 管理的 worktree，运行时加 `--keep-worktree`，由 Codex 归档任务附件，再在实际检出 main 的干净工作区快进并检查 `HEAD` 与 `origin/main` 一致。若有宿主发行，先完成本机安装和启动核对再清理。
 
@@ -54,7 +54,7 @@
 - 测试 CI 仍只有 `contents: read`。测试、打包和 Xcode 构建不会获得编排的 write token。
 - GitHub 当前对 token 创建的 PR 可能将 CI 置于 approval-required。编排只批准已登记、受信任同仓库 PR 的准确 head 上、本仓库既定 CI workflow 的 `action_required` run；不批准 fork、部署 environment 或 PR review，不伪造检查。
 - GitHub token 产生的 push 通常不会再触发 push 工作流。因此正常 update-branch 后显式 `workflow_dispatch` 只读 CI；该事件是 GitHub 明确支持的例外，新 run 绑定更新后的分支 SHA。普通 Agent 用本机 `gh` 建 PR 则正常触发 PR CI，无需此兜底。
-- `Untitled release` 监听 main 的 push。PR 编排也会为受保护合并补发指向准确合并 SHA 的事件。自动发版在双机验收后的仓库设置启用；此前可显式派发只读演练、在签发机手动发布验收包。
+- `Untitled release` 监听 main 的 push。PR 编排也会为受保护合并补发指向准确合并 SHA 的事件。仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true` 启用日常自动发布，构建、签名和发布使用 GitHub 标准运行器。
 - 日常发版要求源码提交位于受保护 main 的第一父链。需要补发旧版本时，可在 main 经 PR 记录并审核固定的发行提交和标签，再手动启动该次发版。签名任务通过 `release` 环境读取凭据，独立的发布任务只在上传时使用写令牌。PR 检查和插件打包无签名凭据。发布重试验证已存在的标签和资产，继续自己的草稿或验证已公开的包。
 
 官方事件说明：[触发工作流](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow)、[workflow_run 安全边界](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
@@ -66,6 +66,7 @@
 main 的 PR、`verify`、strict up-to-date、管理员同样受保护、禁止 force-push / 删除的规则不放宽。
 
 - **暂停单个任务**：设为 Draft 或加 `no-automerge`，会撤销已登记的 auto-merge；需要恢复时去除标签 / 退出 Draft。
+- **暂停仓库的日常自动发布**。将 `UNTITLED_AUTO_RELEASES_ENABLED` 设为 `false`。需要补发暂停期间的指定版本时，按 [独立发布流程](DEVELOPMENT.md#github-自动发布)审核源提交后手动派发。
 - **只推送不自动管理**：使用非 Agent 命名空间并不调用收尾脚本。Agent 默认不得用此方式规避用户要求的自动交付。
 - **检查失败 / 冲突**：由原任务修复自己的分支，正常推送；不自动改业务代码或联系其他 Agent。
 - **关闭整个机制**：禁用 `Agent PR automation` workflow，并关闭仓库 auto-merge；不必删除 main 保护。
