@@ -363,6 +363,8 @@ final class CaptureSelectionPanel: NSPanel {
     private let backdrop = CaptureSelectionBackdropView(frame:.zero)
     private let annotationCanvas = CaptureDrawingView()
     private let selectionOutline = CaptureSelectionOverlayView()
+    private let pixelPicker = CapturePixelPickerView(frame: .zero)
+    private let pixelPasteboard: NSPasteboard?
     private var infoHost: NSView?
     private var toolbarHost: NSView?
     private var stylesHost:NSView?
@@ -401,6 +403,8 @@ final class CaptureSelectionPanel: NSPanel {
     private var drag:Drag = .create
     private var mouse=CGPoint.zero
     private var modifiers:NSEvent.ModifierFlags=[]
+    private var pointerInSelection = false
+    private var pendingPixelFormatShiftTap = false
     private var ratio:CGFloat?
     private var detectElements=true
     private var canDetectElements:Bool { elementResolver != nil || elementHitResolver != nil || (elementDetectionAllowed && AXIsProcessTrusted()) }
@@ -426,9 +430,11 @@ final class CaptureSelectionPanel: NSPanel {
     override var acceptsFirstResponder:Bool { true }
     override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
     init(image:CGImage,allowsShapes:Bool,elementDetectionAllowed:Bool=false,elementResolver:((CGPoint)->CGRect?)?=nil,elementHitResolver:((CGPoint)->CaptureElementHit?)?=nil,sessionDefaults:UserDefaults = .standard,
+         pixelPasteboard: NSPasteboard? = nil,
          hoverReduceMotion:@escaping ()->Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
          hoverNow:@escaping ()->TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.image=image;self.allowsShapes=allowsShapes;self.hoverReduceMotion=hoverReduceMotion;self.hoverNow=hoverNow
+        self.pixelPasteboard = pixelPasteboard
         session=CaptureSelectionSession(image:image,allowsAnnotations:allowsShapes,defaults:sessionDefaults)
         self.elementDetectionAllowed=elementDetectionAllowed;self.elementResolver=elementResolver;self.elementHitResolver=elementHitResolver
         super.init(frame:.zero)
@@ -481,6 +487,7 @@ final class CaptureSelectionPanel: NSPanel {
         annotationCanvas.captureCursorOverride={ [weak self] point in self?.annotationCursorOverride(at:point) }
         annotationCanvas.isHidden=true;addSubview(annotationCanvas)
         selectionOutline.paint={ [weak self] rect in self?.drawSelectionOverlay(rect) };addSubview(selectionOutline)
+        addSubview(pixelPicker)
         let info=CaptureFirstMouseHostingView(rootView:CaptureSelectionInfoBar(session:session))
         let toolbar=CaptureFirstMouseHostingView(rootView:CaptureSelectionToolbar(session:session,document:session.document))
         let palette=CaptureFirstMouseHostingView(rootView:CaptureSelectionModePalette(session:session))
@@ -495,13 +502,14 @@ final class CaptureSelectionPanel: NSPanel {
     override func layout() { super.layout();positionControls();backdrop.frame=bounds;selectionOutline.frame=bounds }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        pointerInSelection = window != nil
         if let window { mouse=convert(window.mouseLocationOutsideOfEventStream,from:nil) }
         rebuildHistory();updateControls()
         if window == nil { resetHover();backdrop.cancelAnimations() }
     }
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseMoved,.cursorUpdate,.activeAlways,.inVisibleRect],owner:self));super.updateTrackingAreas()
+        addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.mouseMoved,.cursorUpdate,.activeAlways,.inVisibleRect],owner:self));super.updateTrackingAreas()
     }
     override func resetCursorRects() {
         addCursorRect(bounds,cursor:.crosshair)
@@ -580,40 +588,86 @@ final class CaptureSelectionPanel: NSPanel {
                 NSColor.white.withAlphaComponent(0.5).setStroke();path.setLineDash([3,3],count:2,phase:0);path.stroke()
             }
         }
-        if modifiers.contains(.option),!(infoHost?.frame.contains(mouse) ?? false),!(toolbarHost?.frame.contains(mouse) ?? false) { drawLoupe() }
     }
-    private func drawLoupe() {
-        let area=displayRects.first { $0.contains(mouse) } ?? bounds
-        let side:CGFloat=120, origin=CGPoint(x:min(max(area.minX+8,mouse.x+24),area.maxX-side-8),y:min(max(area.minY+8,mouse.y+24),area.maxY-side-48))
-        let frame=CGRect(origin:origin,size:CGSize(width:side,height:side+34))
-        NSColor.windowBackgroundColor.setFill();NSBezierPath(roundedRect:frame,xRadius:8,yRadius:8).fill()
-        let x=Int(mouse.x*scale),y=Int(mouse.y*scale)
-        let sample=CGRect(x:x-6,y:y-6,width:13,height:13).intersection(CGRect(x:0,y:0,width:image.width,height:image.height))
-        if let crop=image.cropping(to:sample) {
-            NSGraphicsContext.current?.imageInterpolation = .none
-            NSImage(cgImage:crop,size:.zero).draw(in:CGRect(x:origin.x+4,y:origin.y+4,width:side-8,height:side-8),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+
+    private var pixelPickerArea: CGRect? {
+        guard pointerInSelection, !handingOff, !session.stopped, !session.exporting, !session.preparingRecording,
+              !session.choosingMode, bounds.contains(mouse), captureControl(at: mouse) == nil else { return nil }
+        return displayRects.isEmpty ? bounds : displayRects.first { $0.contains(mouse) }?.intersection(bounds)
+    }
+
+    private func updatePixelPicker() {
+        let magnify = modifiers.contains(.option)
+        let showsPreview = magnify || (!confirmed && anchor == nil)
+        guard let area = pixelPickerArea, showsPreview || pixelPicker.feedback != nil,
+              pixelPicker.sample(image, at: mouse, in: bounds) != nil,
+              showsPreview || pixelPicker.feedback != nil else {
+            pixelPicker.dismiss()
+            return
         }
-        let cross=NSBezierPath();cross.move(to:CGPoint(x:origin.x+side/2,y:origin.y+4));cross.line(to:CGPoint(x:origin.x+side/2,y:origin.y+side-4));cross.move(to:CGPoint(x:origin.x+4,y:origin.y+side/2));cross.line(to:CGPoint(x:origin.x+side-4,y:origin.y+side/2));NSColor.systemRed.setStroke();cross.stroke()
-        let text="\(x), \(y)  \(pixelColor())\nC 复制颜色 · ⌥C 复制坐标"
-        (text as NSString).draw(in:CGRect(x:origin.x+5,y:origin.y+side,width:side-10,height:32),withAttributes:[.font:NSFont.monospacedSystemFont(ofSize:9,weight:.regular),.foregroundColor:NSColor.labelColor])
+        pixelPicker.show(at: mouse, in: area, format: session.pixelColorFormat, magnify: magnify,
+                         copyKey: CaptureShortcutSettings.shared.binding(.copyColor)?.display)
     }
-    private func pixelColor() -> String {
-        let x=min(image.width-1,max(0,Int(mouse.x*scale))),y=min(image.height-1,max(0,Int(mouse.y*scale)))
-        guard let crop=image.cropping(to:CGRect(x:x,y:y,width:1,height:1)),let context=try? CaptureImage.context(width:1,height:1) else { return "" }
-        context.draw(crop,in:CGRect(x:0,y:0,width:1,height:1))
-        guard let data=context.data?.assumingMemoryBound(to:UInt8.self) else { return "" }
-        return String(format:"#%02X%02X%02X",data[0],data[1],data[2])
+
+    func copyHoveredColor() {
+        let format = session.pixelColorFormat
+        copyPixelText(feedback: .color) { $0.text(in: format) }
     }
+
+    private var acceptsPixelPickerKeyboardInput: Bool {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil else { return false }
+        return !CaptureKeyboardRouting.isEditingText(in: window)
+    }
+
+    private func copyPixelText(feedback: CapturePixelPickerView.CopyFeedback, _ text: (CaptureSampledPixel) -> String) {
+        guard acceptsPixelPickerKeyboardInput, pixelPickerArea != nil,
+              let pixel = pixelPicker.sample(image, at: mouse, in: bounds) else { return }
+        let pasteboard = pixelPasteboard ?? .general
+        pasteboard.clearContents()
+        pixelPicker.feedback = pasteboard.setString(text(pixel), forType: .string) ? feedback : .failed
+        updatePixelPicker()
+    }
+
+    func cancelPixelFormatShiftTap() { pendingPixelFormatShiftTap = false }
+
+    private func handlePixelFormatShift(_ event: NSEvent, previous: NSEvent.ModifierFlags) {
+        // Wait for release so ⇧C and Shift-drag can keep their own actions.
+        guard event.keyCode == 56 || event.keyCode == 60 else { cancelPixelFormatShiftTap(); return }
+        let canSwitch = anchor == nil && !pixelPicker.isHidden && pixelPickerArea != nil && acceptsPixelPickerKeyboardInput &&
+            modifiers.intersection([.control, .command]).isEmpty
+        if modifiers.contains(.shift) {
+            if !previous.contains(.shift) { pendingPixelFormatShiftTap = canSwitch }
+        } else {
+            if pendingPixelFormatShiftTap, canSwitch {
+                session.cyclePixelColorFormat()
+                pixelPicker.feedback = nil
+            }
+            cancelPixelFormatShiftTap()
+        }
+    }
+
     override func flagsChanged(with event:NSEvent) {
-        guard !handingOff else { return };modifiers=event.modifierFlags
+        guard !handingOff else { return }
+        let previous = modifiers
+        modifiers = event.modifierFlags
+        handlePixelFormatShift(event, previous: previous)
         if session.choosingMode,!event.modifierFlags.contains(.control) { setCaptureShape(session.pendingMode);session.choosingMode=false;positionSessionControls() }
-        needsDisplay=true;selectionOutline.needsDisplay=true
+        updatePixelPicker()
+        if previous.contains(.option) != modifiers.contains(.option) { selectionOutline.needsDisplay = true }
+    }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) {
+        pointerInSelection = false
+        cancelPixelFormatShiftTap()
+        pixelPicker.dismiss()
     }
     override func mouseMoved(with event:NSEvent) {
         guard !handingOff else { return }
         let point=convert(event.locationInWindow,from:nil)
-        let previous=selected,wasMagnifying=modifiers.contains(.option)
+        let previous=selected,wasShowingGuides=modifiers.contains(.option)
+        pointerInSelection = true
         mouse=point;modifiers=event.modifierFlags
+        updatePixelPicker()
         if captureControl(at:point) != nil { resetHover();NSCursor.arrow.set();return }
         if !confirmed,anchor==nil,(shape == .rectangle || shape == .windows) {
             selected=hoverSelection(at:mouse)
@@ -622,15 +676,18 @@ final class CaptureSelectionPanel: NSPanel {
         if selected != previous { updateSelectionGeometry() }
         // Only vector chrome changes while hovering. Never redraw/resample the
         // frozen screenshot for animation frames or move its source geometry.
-        if selected != previous || wasMagnifying || modifiers.contains(.option) || (shape == .polygon && !points.isEmpty) { selectionOutline.needsDisplay=true }
+        if selected != previous || wasShowingGuides != modifiers.contains(.option) || (shape == .polygon && !points.isEmpty) { selectionOutline.needsDisplay=true }
     }
     override func mouseDown(with event:NSEvent) {
+        cancelPixelFormatShiftTap()
         guard !handingOff,!session.exporting else { return }
         let point=convert(event.locationInWindow,from:nil)
         // Plain button padding and NSHostingView/ScrollView can forward an
         // unhandled event. Chrome is never a new screenshot-selection gesture.
         guard captureControl(at:point) == nil else { return }
         window?.makeFirstResponder(self);mouse=point;modifiers=event.modifierFlags
+        pointerInSelection = true
+        pixelPicker.feedback = nil
         if confirmed, event.clickCount==2, selected?.contains(mouse)==true, !session.preparingRecording { finishSelection();return }
         if confirmed,session.tool.isDefaultInteraction { session.document.finishMarkEdit();session.document.selectedMarkID=nil }
         if shape == .polygon,!confirmed {
@@ -653,6 +710,7 @@ final class CaptureSelectionPanel: NSPanel {
     override func mouseDragged(with event:NSEvent) {
         guard !handingOff,!session.exporting else { return }
         guard let anchor else { return };mouse=convert(event.locationInWindow,from:nil);modifiers=event.modifierFlags
+        pointerInSelection = bounds.contains(mouse)
         let point=CGPoint(x:min(bounds.maxX,max(0,mouse.x)),y:min(bounds.maxY,max(0,mouse.y)))
         let delta=CGSize(width:point.x-anchor.x,height:point.y-anchor.y)
         switch drag {
@@ -685,12 +743,16 @@ final class CaptureSelectionPanel: NSPanel {
             } else { selected=original ?? windows.first { $0.contains(point) } }
         }
         self.anchor=nil
+        mouse = point
+        modifiers = event.modifierFlags
+        pointerInSelection = bounds.contains(point)
         if let selected,selected.width>=8,selected.height>=8,shape != .freehand || points.count>=3 { if case .create=drag { commitContour() };confirmed=true }
         else { if !contours.isEmpty { self.selected=CaptureSelectionGeometry.bounds(of:contours.flatMap(\.points));confirmed=true } else { self.selected=nil };points=[] }
         updateControls();needsDisplay=true;window?.invalidateCursorRects(for:self);interactionCursor(at:point).native.set()
         if case .create=drag { finishAutomaticSelection() }
     }
     override func rightMouseDown(with event:NSEvent) {
+        cancelPixelFormatShiftTap()
         guard !handingOff,!session.exporting,captureControl(at:convert(event.locationInWindow,from:nil)) == nil else { return }
         if shape == .polygon,!confirmed,points.count>=3 { finalizeShape() }
         else if confirmed || !points.isEmpty { resetSelection() } else { cancelSelection() }
@@ -719,18 +781,21 @@ final class CaptureSelectionPanel: NSPanel {
         guard event.modifierFlags.contains(.command), !handingOff, !session.preparingRecording,
               let window, window.isKeyWindow, event.window == nil || event.window === window,
               window.attachedSheet == nil, !CaptureKeyboardRouting.isEditingText(in: window),
-              let action = selectionShortcut(for: event), action == .copy || action == .copyAndClose else { return false }
+              let action = selectionShortcut(for: event),
+              action == .copy || action == .copyAndClose || action == .copyColor else { return false }
+        cancelPixelFormatShiftTap()
         if !handlePinShortcut(event) { session.perform(action) }
         return true
     }
 
     private func selectionShortcut(for event: NSEvent) -> CaptureShortcutAction? {
-        guard allowsShapes, confirmed else { return nil }
-        return CaptureShortcutSettings.shared.action(keyCode: UInt32(event.keyCode),
+        let action = CaptureShortcutSettings.shared.action(keyCode: UInt32(event.keyCode),
             modifiers: CaptureShortcutSettings.modifiers(event.modifierFlags), scope: .selection)
+        return action == .copyColor || (allowsShapes && confirmed) ? action : nil
     }
 
     override func keyDown(with event:NSEvent) {
+        cancelPixelFormatShiftTap()
         guard !handingOff,!session.exporting else { return }
         if handlePinShortcut(event) { return }
         modifiers=event.modifierFlags
@@ -747,7 +812,7 @@ final class CaptureSelectionPanel: NSPanel {
             session.pendingMode=Shape(rawValue:(current.rawValue+(event.modifierFlags.contains(.shift) ? 3:1))%4) ?? .rectangle
             session.choosingMode=true;positionSessionControls();return
         }
-        if let action = selectionShortcut(for: event), action != .copyColor {
+        if let action = selectionShortcut(for: event) {
             session.perform(action);return
         }
         switch event.keyCode {
@@ -758,9 +823,8 @@ final class CaptureSelectionPanel: NSPanel {
             detectElements.toggle();resetHover()
             if !confirmed,anchor==nil,(shape == .rectangle || shape == .windows) { selected=hoverSelection(at:mouse) }
             updateControls()
-        case 8 where !modifiers.contains(.command):
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(modifiers.contains(.option) ? "\(Int(mouse.x*scale)), \(Int(mouse.y*scale))" : pixelColor(),forType:.string)
+        case 8 where modifiers.intersection([.control, .option, .shift, .command]) == .option:
+            copyPixelText(feedback: .coordinates) { "\($0.x), \($0.y)" }
         case 0 where modifiers.contains(.command):
             let current=displayRects.first { $0.contains(mouse) } ?? bounds
             selected=confirmed && selected==current ? bounds : current;points=[];contours=[];commitContour();confirmed=true;updateControls()
@@ -911,6 +975,7 @@ final class CaptureSelectionPanel: NSPanel {
                 try self.session.document.replaceCaptureSource(image)
                 self.resetHover();self.image=image
                 if !self.confirmed,self.anchor == nil,self.shape == .rectangle || self.shape == .windows { self.selected=self.hoverSelection(at:self.mouse) }
+                self.updatePixelPicker()
                 self.updateSelectionGeometry();self.needsDisplay=true;self.selectionOutline.needsDisplay=true
             }
             catch { self?.showError(error.localizedDescription) }
@@ -927,6 +992,8 @@ final class CaptureSelectionPanel: NSPanel {
         CaptureToolbarHelpView.dismiss(in:self)
         backdrop.cancelAnimations()
         resetHover()
+        cancelPixelFormatShiftTap()
+        pixelPicker.dismiss()
         session.stop();detailsPopover?.close();detailsPopover=nil;outputHandler=nil
         refreshTask?.cancel();refreshTask=nil;appearancePopover?.close();appearancePopover=nil
         if borderColorWell.isActive { NSColorPanel.shared.orderOut(nil) }
@@ -1087,6 +1154,7 @@ final class CaptureSelectionPanel: NSPanel {
         modeHost?.frame=CGRect(x:visible.midX-196,y:visible.midY-48,width:392,height:88)
         selectionOutline.frame=bounds
         updateSelectionGeometry()
+        updatePixelPicker()
     }
     private func selectionHandle(at point:CGPoint) -> CaptureSelectionHandle? {
         guard confirmed,let selected else { return nil }
