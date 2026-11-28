@@ -348,7 +348,9 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 ### GitHub 自动发布
 
-两台 Mac 完成验收后，可将仓库变量 `UNTITLED_AUTO_RELEASES_ENABLED` 设为 `true`，启用受保护 `main` 合并后的自动发版。此前可手动发公开预览。`Untitled release` 根据选定提交生成发布计划，并针对同一 SHA 重新运行 macOS CI。宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源允许随插件清单更新，独立插件 ZIP 可以使用已经公开的兼容宿主。
+日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。流水线使用 GitHub 标准运行器。macOS CI 和宿主构建签名使用 `macos-26`，发布计划、插件打包和 Release 上传验证使用 `ubuntu-latest`。
+
+宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
 
 宿主默认使用 Developer ID Application 和 Hardened Runtime 签名，作为 GitHub 公开预览发布。已有公开版保留自己的标签与资产。若旧公开版来自平行发行线，先通过受保护 PR 把已发布功能整合进 main。审查确认后，将仓库的 Actions 变量 `UNTITLED_ADOPTED_HOST_BASELINE` 设为 `<公开宿主标签>:<审核通过的 main 完整 SHA>`。候选提交应包含这一已审查的提交。后续版本正常沿 main 发布。
 
