@@ -204,8 +204,9 @@ struct CaptureShortcutMonitor: NSViewRepresentable {
         func process(_ event: NSEvent) -> NSEvent? {
             guard let window, event.window === window, window.isKeyWindow,
                   window.attachedSheet == nil, !CaptureKeyboardRouting.isEditingText(in: window) else { return event }
-            if scope == .selection, let selector = window.contentView as? CaptureSelectionView, selector.handlePinShortcut(event) {
-                return nil
+            if scope == .selection, let selector = window.contentView as? CaptureSelectionView {
+                selector.cancelPixelFormatShiftTap()
+                if selector.handlePinShortcut(event) { return nil }
             }
             guard let action = settings.action(keyCode: UInt32(event.keyCode),
                 modifiers: CaptureShortcutSettings.modifiers(event.modifierFlags), scope: scope) else { return event }

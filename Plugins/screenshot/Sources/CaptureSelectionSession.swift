@@ -33,6 +33,7 @@ typealias CaptureSelectionOutputHandler = @MainActor (CaptureSelectionExport, Ca
 @MainActor final class CaptureSelectionSession: ObservableObject, CaptureAnnotationEditing {
     let document: CaptureDocument
     let allowsAnnotations: Bool
+    private(set) var pixelColorFormat: CapturePixelColorFormat
     weak var view: CaptureSelectionView?
     @Published var liveActions: Set<CaptureSelectionLiveAction> = []
     @Published var canUseLiveRegion = false
@@ -85,6 +86,8 @@ typealias CaptureSelectionOutputHandler = @MainActor (CaptureSelectionExport, Ca
 
     init(image: CGImage, allowsAnnotations: Bool, defaults: UserDefaults = .standard) {
         document = CaptureDocument(image: image, copyDefaults: defaults)
+        pixelColorFormat = defaults.string(forKey: CapturePixelColorFormat.preferenceKey)
+            .flatMap(CapturePixelColorFormat.init(rawValue:)) ?? .hex
         self.allowsAnnotations = allowsAnnotations; self.defaults = defaults
         toolStyles = defaults.data(forKey: "capture.annotation.styles").flatMap { try? JSONDecoder().decode([String: CaptureMarkStyle].self, from: $0) } ?? [:]
         document.$image.dropFirst().sink { [weak self] image in
@@ -137,11 +140,16 @@ typealias CaptureSelectionOutputHandler = @MainActor (CaptureSelectionExport, Ca
         if next.isDefaultInteraction || next == .crop { tool = .move }
         else { tool = toggleIfSelected && next == tool ? .move:next }
     }
+    func cyclePixelColorFormat() {
+        pixelColorFormat = pixelColorFormat.next
+        defaults.set(pixelColorFormat.rawValue, forKey: CapturePixelColorFormat.preferenceKey)
+    }
     func perform(_ action: CaptureShortcutAction) {
         guard !stopped, !exporting, !preparingRecording else { return }
         if let next = action.tool { selectTool(next); return }
         switch action {
         case .copy, .copyAndClose: submit(.copy)
+        case .copyColor: view?.copyHoveredColor()
         case .pin: submit(.pin)
         case .save: submit(.save)
         case .quickSave: submit(.quickSave)
