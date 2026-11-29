@@ -5,8 +5,8 @@
     <key>CFBundleIdentifier</key><string>com.untitled.app.microphone.driver</string>
     <key>CFBundleName</key><string>Untitled Microphone</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
-    <key>CFBundleShortVersionString</key><string>1.1.0</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>1.2.0</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
     <key>CFPlugInFactories</key><dict>
         <key>2D0F3CB8-E4F0-4CE7-857B-3ED3E0F2F3C7</key><string>UntitledMicrophoneFactory</string>

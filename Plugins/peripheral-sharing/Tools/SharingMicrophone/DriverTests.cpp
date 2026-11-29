@@ -57,10 +57,12 @@ int main(int argc, char** argv) {
         assert(Value<UInt32>(id, kAudioDevicePropertyDeviceIsRunning) == 0);
         if (uid == "com.untitled.app.microphone.input.v1") {
             input = true;
+            assert(Value<UInt32>(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeUSB);
             assert(String(id, kAudioObjectPropertyName) == "Untitled Microphone");
             assert(Value<UInt32>(id, kAudioDevicePropertyIsHidden) == 0);
         } else if (uid == "com.untitled.app.microphone.feed.v1") {
             feed = true;
+            assert(Value<UInt32>(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeVirtual);
             assert(Value<UInt32>(id, kAudioDevicePropertyIsHidden) == 1);
             assert(Value<UInt32>(id, kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput) == 0);
         } else { assert(false); }
