@@ -169,7 +169,9 @@ struct PluginMarketplaceTests {
                 let title = try #require(observation.frames["panel.title"])
                 let filter = try #require(observation.frames["store.filter"])
                 #expect(observation.frames["store.scope"] == nil)
-                #expect(filter.maxX <= width - 27)
+                let settings = try #require(observation.frames["panel.settings"])
+                #expect(settings.maxX <= width - 27)
+                #expect(filter.maxX < settings.minX)
                 #expect(title.maxX < filter.minX)
                 #expect(title.minY < filter.maxY && filter.minY < title.maxY)
                 let cards = try store.installed.map { plugin in
@@ -188,6 +190,8 @@ struct PluginMarketplaceTests {
                 #expect(cards.allSatisfy { $0.minY >= controls.maxY && $0.minX >= 27 && $0.maxX <= width - 27 })
                 let firstRow = cards.filter { abs($0.minY - (cards.first?.minY ?? 0)) < 1 }
                 #expect(firstRow.count == 2)
+                let firstGridCard = try #require(firstRow.first)
+                #expect(cards.allSatisfy { abs($0.width - firstGridCard.width) < 1 && abs($0.height - firstGridCard.height) < 1 })
                 let scroll = try #require(galleryScroll(in: host))
                 let indicator = try #require(scroll.verticalScroller as? PanelGalleryScroller)
                 let indicatorFrame = indicator.convert(indicator.bounds, to: host)
@@ -204,6 +208,12 @@ struct PluginMarketplaceTests {
                 await settle(host, window: window)
                 let matches = observation.frames.keys.filter { $0.hasPrefix("store.card.") && !$0.hasSuffix(".header") && !$0.hasSuffix(".identity") && !$0.hasSuffix(".action") && !$0.hasSuffix(".preview") }
                 #expect(matches.count == 1)
+                let resultKey = try #require(matches.first)
+                let result = try #require(observation.frames[resultKey])
+                let resultPreview = try #require(observation.frames[resultKey + ".preview"])
+                let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+                #expect(abs(result.width - firstGridCard.width) <= scrollerWidth / 2 + 1)
+                #expect(abs(resultPreview.width / resultPreview.height - 1.6) < 0.02)
                 #expect(!indicator.isEnabled)
                 if appearance == .darkAqua && width == 815 {
                     navigation.search = "效率工具"
