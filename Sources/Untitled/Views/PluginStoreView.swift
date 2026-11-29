@@ -70,7 +70,8 @@ struct PluginStoreView: View {
     var body: some View {
         Group {
             if let selectedID = navigation.selectedID, let item = allItems.first(where: { $0.id == selectedID }) {
-                PluginStoreDetailView(item: item, goBack: { navigation.selectedID = nil }, openPlugin: openPlugin)
+                PluginStoreDetailView(item: item, showsSettings: true,
+                                      goBack: { navigation.selectedID = nil }, openPlugin: openPlugin)
             } else { marketplace }
         }
         .task { if store.catalog.isEmpty { await store.refreshCatalog() } }
@@ -90,6 +91,7 @@ struct PluginStoreView: View {
                 Text(title)
                     .font(.system(size: 28, weight: .bold)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle()).panelWindowDragArea()
                     .panelRegion("panel.title")
                 Menu {
                     Picker("排序", selection: $navigation.sort) {
@@ -108,10 +110,10 @@ struct PluginStoreView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.visible)
                 .foregroundStyle(Color.accentColor).font(.system(size: 13, weight: .medium))
                 .fixedSize().panelRegion("store.filter")
+                PanelSettingsLink()
             }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 18)
+            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 16)
             .panelRegion("panel.header")
-            PanelDivider().padding(.bottom, 16)
 
             if let error = store.catalogError {
                 HStack(spacing: 12) {
@@ -122,7 +124,7 @@ struct PluginStoreView: View {
             }
 
             PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset + scrollerWidth) {
-                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 16), GridItem(.flexible(minimum: 250))],
+                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 18), GridItem(.flexible(minimum: 250))],
                           alignment: .leading, spacing: 12) {
                     ForEach(visible) { item in
                         PluginStoreCard(item: item, openPlugin: openPlugin) { navigation.selectedID = item.id }
@@ -165,6 +167,7 @@ private struct PluginStoreCard: View {
     let select: () -> Void
 
     private var actionTitle: String { item.hasUpdate ? "更新" : (item.plugin == nil ? "获取" : "打开") }
+
     var body: some View {
         HStack(spacing: 12) {
             Button(action: select) {

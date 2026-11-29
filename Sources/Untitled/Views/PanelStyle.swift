@@ -5,6 +5,7 @@ import SwiftUI
 package enum PanelLayout {
     package static let coordinateSpace = "panel.content"
     package static let sidebarWidth: CGFloat = 224
+    static let sidebarTopClearance: CGFloat = 54
     package static let contentInset: CGFloat = 28
     package static let contentVerticalInset: CGFloat = 16
     package static let rowInset: CGFloat = 18
@@ -107,13 +108,6 @@ final class PanelGalleryScroller: NSScroller {
         let radius = min(shape.width, shape.height) / 2
         NSColor.labelColor.withAlphaComponent(opacity).setFill()
         NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
-    }
-}
-
-struct PanelDivider: View {
-    package var body: some View {
-        Divider()
-            .padding(.horizontal, PanelLayout.contentInset)
     }
 }
 
@@ -372,21 +366,58 @@ struct PanelLayoutBoundsKey: PreferenceKey {
 }
 #endif
 
-struct PanelSidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .withinWindow
-        view.state = .followsWindowActiveState
-        return view
+struct PanelTitlebarSeparator: NSViewRepresentable {
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.window?.titlebarSeparatorStyle = .none
     }
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.titlebarSeparatorStyle = .none
+        }
+    }
+}
+
+struct PanelSidebarSurface: ViewModifier {
+    let reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(Color(nsColor: .controlBackgroundColor))
+        } else if #available(macOS 26, *) {
+            // Cut the glass at the column boundary before its rim can form an outline.
+            content.glassEffect(.clear, in: Rectangle().inset(by: -12)).clipped()
+        } else {
+            content.background(.regularMaterial)
+        }
+    }
+}
+
+struct PanelSettingsLink: View {
+    var iconOnly = false
+
+    var body: some View {
+        SettingsLink {
+            if iconOnly {
+                Image(systemName: "gearshape")
+            } else {
+                Label("设置", systemImage: "gearshape")
+            }
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("应用设置")
+        .help("应用设置（⌘,）")
+        .fixedSize()
+        .panelRegion("panel.settings")
+    }
 }
 
 struct PanelSearchField: View {
     @Binding var text: String
-    var compact = false
 
     package var body: some View {
         HStack(spacing: 8) {
@@ -404,25 +435,8 @@ struct PanelSearchField: View {
             }
         }
         .padding(.horizontal, 12)
-        .font(.system(size: compact ? 12 : 13))
-        .frame(height: compact ? 30 : 36)
-        .modifier(PanelSearchSurface(compact: compact))
-    }
-}
-
-private struct PanelSearchSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    var compact: Bool
-
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if !reduceTransparency, #available(macOS 26, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: compact ? 15 : 10))
-        } else {
-            content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
-        }
-        #else
-        content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
-        #endif
+        .font(.system(size: 12))
+        .frame(height: 30)
+        .background(Color.primary.opacity(0.08), in: Capsule())
     }
 }

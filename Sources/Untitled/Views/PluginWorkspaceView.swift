@@ -107,7 +107,7 @@ struct PluginUILayoutView: View {
 
     package var body: some View {
         VStack(spacing: 0) {
-            if !items(.headerLeading).isEmpty || !items(.headerTrailing).isEmpty {
+            if root || !items(.headerLeading).isEmpty || !items(.headerTrailing).isEmpty {
                 heading
                     .panelRegion(root ? "panel.heading" : "plugin.panel.heading")
                     .padding(.horizontal, horizontalInset)
@@ -188,6 +188,7 @@ struct PluginUILayoutView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .panelRegion("plugin.header.actions")
                 }
+                PanelSettingsLink(iconOnly: true)
             }
         } else {
             row(.headerLeading, .headerTrailing, spacing: 16)

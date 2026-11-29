@@ -172,7 +172,9 @@ struct PluginMarketplaceTests {
                 let title = try #require(observation.frames["panel.title"])
                 let filter = try #require(observation.frames["store.filter"])
                 #expect(observation.frames["store.scope"] == nil)
-                #expect(filter.maxX <= width - 27)
+                let settings = try #require(observation.frames["panel.settings"])
+                #expect(settings.maxX <= width - 27)
+                #expect(filter.maxX < settings.minX)
                 #expect(title.maxX < filter.minX)
                 #expect(title.minY < filter.maxY && filter.minY < title.maxY)
                 let cards = try store.installed.map { plugin in
@@ -190,6 +192,8 @@ struct PluginMarketplaceTests {
                 #expect(cards.allSatisfy { $0.minY >= controls.maxY && $0.minX >= 27 && $0.maxX <= width - 27 })
                 let firstRow = cards.filter { abs($0.minY - (cards.first?.minY ?? 0)) < 1 }
                 #expect(firstRow.count == 2)
+                let firstGridCard = try #require(firstRow.first)
+                #expect(cards.allSatisfy { abs($0.width - firstGridCard.width) < 1 && abs($0.height - firstGridCard.height) < 1 })
                 let scroll = try #require(galleryScroll(in: host))
                 let indicator = try #require(scroll.verticalScroller as? PanelGalleryScroller)
                 let indicatorFrame = indicator.convert(indicator.bounds, to: host)
@@ -203,6 +207,9 @@ struct PluginMarketplaceTests {
                 await settle(host, window: window)
                 let matches = catalog.filter { observation.frames["store.card.\($0.id)"] != nil }
                 #expect(matches.map(\.name) == ["语音输入"])
+                let match = try #require(matches.first)
+                let filteredCard = try #require(observation.frames["store.card.\(match.id)"])
+                #expect(abs(filteredCard.width - firstGridCard.width) < 1)
                 #expect(!indicator.isEnabled)
                 if appearance == .darkAqua && width == 815 {
                     navigation.search = "效率工具"
