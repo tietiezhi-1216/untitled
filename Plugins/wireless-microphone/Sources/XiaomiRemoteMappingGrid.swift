@@ -5,13 +5,39 @@ struct XiaomiRemoteMappingGrid: View {
     @Binding var selection: XiaomiRemoteButton
     @Binding var gesture: XiaomiButtonGesture
     let isTalking: Bool
+    @State private var physicalLayout = true
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {
-            ForEach(XiaomiRemoteButton.allCases) { button in
-                keyCard(button)
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("按键视图", selection: $physicalLayout) {
+                Text("实物布局").tag(true)
+                Text("按键列表").tag(false)
+            }.pickerStyle(.segmented).fixedSize()
+            if physicalLayout {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 16) {
+                        column([.power, .up, .left, .back, .home, .menu])
+                        remote
+                        column([.voice, .right, .confirm, .down, .volumeUp, .volumeDown, .tv])
+                    }
+                    remote.frame(maxWidth: .infinity)
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {
+                    ForEach(XiaomiRemoteButton.allCases) { button in keyCard(button) }
+                }
             }
         }
+    }
+
+    private var remote: some View {
+        XiaomiRemoteDiagram(selection: $selection, pressed: controls.pressed, isTalking: isTalking)
+    }
+
+    private func column(_ buttons: [XiaomiRemoteButton]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(buttons) { keyCard($0) }
+        }.frame(minWidth: 130, maxWidth: .infinity)
     }
 
     private func keyCard(_ button: XiaomiRemoteButton) -> some View {

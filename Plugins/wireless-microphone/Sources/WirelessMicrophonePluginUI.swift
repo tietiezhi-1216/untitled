@@ -66,7 +66,7 @@ private struct WirelessMicrophoneView: View {
                             switch page {
                             case .mapping:
                                 connection
-                                GroupBox("遥控器按键") {
+                                GroupBox("小米蓝牙遥控器 2 Pro · RC003") {
                                     XiaomiRemoteMappingGrid(controls: controls, selection: .init(get: { selectedButton }, set: { value in
                                         selectedButton = value
                                         withAnimation { scrolling.scrollTo("editor", anchor: .top) }

@@ -43,7 +43,7 @@ import UntitledPluginSDK
         input.onState = { [weak self] state in
             guard let self else { return }
             if self.inputState != state { self.inputState = state }
-            if state != .active { self.clearGestures() }
+            if !state.acceptsReports { self.clearGestures() }
         }
     }
 
@@ -226,7 +226,7 @@ import UntitledPluginSDK
     }
 
     private func receive(_ buttons: Set<XiaomiRemoteButton>) {
-        guard connected, inputState == .active else { return }
+        guard connected, inputState.acceptsReports else { return }
         guard hasMappingAccess else { mappingAccessLost(); return }
         let buttons = preferences.mappingEnabled ? buttons : buttons.intersection([.voice])
         let old = pressed
@@ -330,7 +330,7 @@ import UntitledPluginSDK
     }
 
     private func perform(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) {
-        guard connected, inputState == .active, binding.isConfigured, !HotKeyRecordingSession.isRecording else { return }
+        guard connected, inputState.acceptsReports, binding.isConfigured, !HotKeyRecordingSession.isRecording else { return }
         guard hasMappingAccess else { mappingAccessLost(); return }
         reportAction(binding, button: button)
         if [.sequence, .focus, .scroll, .phrase, .openApplication, .longRecording].contains(binding.action) {
@@ -342,7 +342,7 @@ import UntitledPluginSDK
                     for (index, step) in steps.enumerated() {
                         if index > 0 { try await Task.sleep(for: .milliseconds(120)) }
                         try Task.checkCancellation()
-                        guard self.connected, self.inputState == .active, self.hasMappingAccess,
+                        guard self.connected, self.inputState.acceptsReports, self.hasMappingAccess,
                               !HotKeyRecordingSession.isRecording else { return }
                         try await self.performStep(step, button: button)
                     }

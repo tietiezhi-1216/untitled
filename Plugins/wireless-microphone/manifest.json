@@ -2,11 +2,11 @@
   "schemaVersion": 2,
   "id": "com.untitled.wireless-microphone",
   "name": "无线麦",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "summary": "小米遥控器收音、按键映射与记录。",
   "author": "tietiezhi-1216",
   "repository": "https://github.com/tietiezhi-1216/untitled",
-  "minimumHostVersion": "0.14.0",
+  "minimumHostVersion": "0.14.3",
   "actions": [
     "shareWirelessMicrophone",
     "holdWirelessLocalMic"

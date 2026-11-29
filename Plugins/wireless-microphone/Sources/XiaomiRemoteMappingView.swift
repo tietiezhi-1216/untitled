@@ -55,6 +55,9 @@ struct XiaomiRemoteBindingEditor: View {
             case .active:
                 Label("按键映射已启用", systemImage: "checkmark.circle")
                     .font(.callout).foregroundStyle(.secondary)
+            case .shared:
+                Label("按键映射已启用 · 共享读取这只遥控器", systemImage: "checkmark.circle")
+                    .font(.callout).foregroundStyle(.secondary)
             case .unavailable(let message):
                 Text(message).font(.callout).foregroundStyle(.orange)
                 Button("重试按键映射") { attempt { try controls.setMappingEnabled(true) } }

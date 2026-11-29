@@ -3,7 +3,8 @@ import IOKit
 import IOKit.hid
 
 enum XiaomiRemoteInputState: Equatable {
-    case off, waiting, active, unavailable(String)
+    case off, waiting, active, shared, unavailable(String)
+    var acceptsReports: Bool { self == .active || self == .shared }
 }
 
 @MainActor protocol XiaomiRemoteInput: AnyObject {
@@ -24,6 +25,7 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
     private var captured: IOHIDDevice?
     private var reportStorage: ReportStorage?
     private var latestTimestamp: UInt64 = 0
+    private var sharedKeys: XiaomiSharedKeySession?
 
     private final class ReportStorage {
         let capacity: Int
@@ -92,11 +94,11 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
             onState?(.unavailable("这只设备声明的按键报告大小不受支持。"))
             return
         }
-        // The manager opened its matching handles nonexclusively for enumeration.
-        // Reopen this single keyboard collection with a fresh, exclusive device session.
+        // A BLE keyboard can permit reports while macOS denies exclusive access.
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
-        guard IOHIDDeviceOpen(device, IOOptionBits(exclusive ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
-            onState?(.unavailable("遥控器的按键接口无法接管。请关闭正在使用这只遥控器的映射工具后重试。"))
+        let seized = exclusive && IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) == kIOReturnSuccess
+        guard seized || IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
+            onState?(.unavailable("macOS 未开放这只遥控器的按键读取接口。请检查输入监控权限，或关闭独占这只遥控器的工具后重试。"))
             return
         }
         captured = device
@@ -104,10 +106,34 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
         reportStorage = buffer
         IOHIDDeviceRegisterInputReportWithTimeStampCallback(device, buffer.bytes, buffer.capacity, Self.inputReport,
                                                            Unmanaged.passUnretained(self).toOpaque())
-        onState?(.active)
+        if exclusive && !seized {
+            beginSharedKeys(device)
+        } else {
+            onState?(.active)
+        }
+    }
+
+    private func beginSharedKeys(_ device: IOHIDDevice) {
+        let failure = XiaomiRemoteInputState.unavailable("无法为这只遥控器隔离系统按键。请重试，或关闭同时接管它的映射工具。")
+        var deviceID: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &deviceID) == KERN_SUCCESS else {
+            onState?(failure)
+            return
+        }
+        let session = XiaomiSharedKeySession()
+        sharedKeys = session
+        onState?(.waiting)
+        do {
+            try session.start(deviceID: deviceID) { [weak self, weak session] ready in
+                guard let self, let session, session === self.sharedKeys else { return }
+                self.onState?(ready ? .shared : failure)
+            }
+        } catch { onState?(failure) }
     }
 
     private func closeDevice() {
+        sharedKeys?.stop()
+        sharedKeys = nil
         guard let device = captured else { return }
         captured = nil
         if let buffer = reportStorage {

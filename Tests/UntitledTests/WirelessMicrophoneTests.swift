@@ -141,7 +141,7 @@ import UntitledPluginSDK
         #expect(link.writes.last == XiaomiRemoteVoice.close(stream: 0))
     }
 
-    @Test @MainActor func onlyExplicitMappingCapturesTheRemoteAndConfigurationSurvivesDisconnect() throws {
+    @Test(arguments: [false, true]) @MainActor func onlyExplicitMappingCapturesTheRemoteAndConfigurationSurvivesDisconnect(shared: Bool) throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let controls = fixture.controller.controls
@@ -153,7 +153,9 @@ import UntitledPluginSDK
         #expect(input.starts == 0)
         try controls.setMappingEnabled(true)
         #expect(input.starts == 1 && controls.inputState == .active)
+        if shared { input.onState?(.shared) }
 
+        input.emit([.back])
         input.emit([.back])
         #expect(controls.pressed == [.back] && output.actions == [.mute])
         input.emit([])

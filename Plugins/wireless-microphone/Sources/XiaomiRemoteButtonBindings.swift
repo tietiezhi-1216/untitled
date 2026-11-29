@@ -67,6 +67,8 @@ enum XiaomiRemoteButton: String, CaseIterable, Identifiable {
         return buttons
     }
 
+    static var keyboardUsages: [UInt16] { usages.keys.sorted() }
+
     private static let usages: [UInt16: Self] = [
         0x66: .power, 0x3E: .voice, 0x52: .up, 0x50: .left, 0x28: .confirm, 0x4F: .right, 0x51: .down,
         0x4A: .home, 0xF1: .back, 0x65: .menu, 0x35: .tv, 0x80: .volumeUp, 0x81: .volumeDown,
