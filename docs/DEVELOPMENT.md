@@ -11,7 +11,7 @@
 
 插件商店左侧提供搜索与导航，右侧展示两列等宽文字卡片。搜索、筛选与排序共用卡片布局。页面标题与筛选菜单同排，已安装插件从侧栏「我的插件」打开。商店通过清单中的系统符号、名称、简介、作者和获取按钮介绍插件。宿主与插件的界面图标使用 Apple SF Symbols。商店、简介和 README 使用文字，功能页面可以显示用户操作的图像或视频。
 
-窗口共用系统底色和两层随深浅色调整的静态背景渐变，背景色延入侧栏下方。macOS 26 或更新版本使用一整块原生 Liquid Glass 的清透材质，macOS 14–15 使用系统材质。开启系统「降低透明度」时使用实色面板和系统底色。
+工作区采用系统底色与随深浅色调整的静态背景渐变。全高侧栏使用 AppKit 的窗后混合材质，底材保留部分窗后颜色。macOS 26 或更新版本在底材上叠加原生 Liquid Glass，玻璃的透明度独立于导航文字。开启系统「降低透明度」时使用实色面板和系统底色。
 
 设计依据：[Apple Liquid Glass 采用指南](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass)、[材质规范](https://developer.apple.com/design/human-interface-guidelines/materials)。
 

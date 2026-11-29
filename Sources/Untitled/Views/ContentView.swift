@@ -33,7 +33,11 @@ package struct ContentView: View {
         }
         .frame(minWidth: 880, minHeight: 580)
         .background { windowBackdrop }
-        .background { PanelTitlebarSeparator().allowsHitTesting(false).accessibilityHidden(true) }
+        .background {
+            PanelWindowAppearance(reduceTransparency: reduceTransparency)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .panelRegion("panel.root")
         .coordinateSpace(name: PanelLayout.coordinateSpace)
         .ignoresSafeArea(.container, edges: .top)
@@ -74,7 +78,12 @@ package struct ContentView: View {
 
     private var windowBackdrop: some View {
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
+            HStack(spacing: 0) {
+                if !reduceTransparency {
+                    PanelDesktopBackdrop().frame(width: PanelLayout.sidebarWidth)
+                }
+                Color(nsColor: .windowBackgroundColor)
+            }
             if !reduceTransparency {
                 let dark = colorScheme == .dark
                 RadialGradient(colors: [Color(red: 0.81, green: 0.38, blue: 0.37).opacity(dark ? 0.27 : 0.15), .clear],
