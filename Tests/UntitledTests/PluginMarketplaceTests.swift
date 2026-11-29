@@ -157,7 +157,7 @@ struct PluginMarketplaceTests {
                 let navigation = PluginMarketplaceNavigation()
                 let root = PluginStoreView(navigation: navigation) { _ in }
                     .environment(\.colorScheme, appearance == .darkAqua ? .dark : .light)
-                    .background(PanelPalette.store(appearance == .darkAqua ? .dark : .light))
+                    .background(Color(nsColor: .windowBackgroundColor))
                     .environmentObject(store).coordinateSpace(name: PanelLayout.coordinateSpace)
                     .onPreferenceChange(PanelLayoutBoundsKey.self) { frames in
                         MainActor.assumeIsolated { observation.frames = frames }
@@ -223,7 +223,7 @@ struct PluginMarketplaceTests {
                                   presentation: store.presentation(for: entry), author: entry.author),
             goBack: {}, openPlugin: { _ in }
         )
-            .environment(\.colorScheme, .dark).background(PanelPalette.content(.dark))
+            .environment(\.colorScheme, .dark).background(Color(nsColor: .windowBackgroundColor))
             .environmentObject(store)
         let host = NSHostingView(rootView: detail)
         let window = makeWindow(host, width: 815)

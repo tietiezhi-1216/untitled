@@ -3,9 +3,6 @@ import UntitledPluginSDK
 import SwiftUI
 
 package enum PanelLayout {
-    package static let windowControlsHeight: CGFloat = 60
-    package static let windowControlsLeading: CGFloat = 18
-    package static let windowControlsTop: CGFloat = 18
     package static let coordinateSpace = "panel.content"
     package static let sidebarWidth: CGFloat = 224
     package static let contentInset: CGFloat = 28
@@ -16,24 +13,6 @@ package enum PanelLayout {
     package static let actionWidth: CGFloat = 76
     package static let headerActionSize: CGFloat = 32
     package static let headerActionSpacing: CGFloat = 8
-}
-
-enum PanelPalette {
-    static func window(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.085, green: 0.085, blue: 0.095) : Color(red: 0.965, green: 0.965, blue: 0.975)
-    }
-
-    static func content(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.105, green: 0.105, blue: 0.115) : Color(red: 0.985, green: 0.985, blue: 0.99)
-    }
-
-    static func store(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.125, green: 0.112, blue: 0.15) : Color(red: 0.985, green: 0.985, blue: 0.995)
-    }
-
-    static func sidebar(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.095, green: 0.095, blue: 0.105) : Color(red: 0.95, green: 0.95, blue: 0.96)
-    }
 }
 
 /// Shared, always-visible scroll indicator for the two main galleries.
@@ -332,10 +311,6 @@ extension View {
         modifier(PluginHeaderHint(title: title))
     }
 
-    func panelNavigationSurface() -> some View {
-        modifier(PanelNavigationSurface())
-    }
-
     @ViewBuilder
     func panelGlassButton(prominent: Bool = false, circular: Bool = false) -> some View {
         #if compiler(>=6.2)
@@ -397,13 +372,16 @@ struct PanelLayoutBoundsKey: PreferenceKey {
 }
 #endif
 
-private struct PanelNavigationSurface: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        content.background(PanelPalette.sidebar(scheme).opacity(reduceTransparency ? 1 : 0.96))
+struct PanelSidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .withinWindow
+        view.state = .followsWindowActiveState
+        return view
     }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 struct PanelSearchField: View {
