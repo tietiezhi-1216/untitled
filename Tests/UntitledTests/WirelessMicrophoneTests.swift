@@ -200,6 +200,10 @@ import UntitledPluginSDK
         let payload: [UInt8] = [1, 0x28, 0, 0x3E, 0, 0, 0]
         #expect(payload.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 1, data: $0) } == [.confirm, .voice])
         #expect(payload.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 2, data: $0) } == nil)
+        let compact: [UInt8] = [0x3E, 0]
+        #expect(compact.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 1, data: $0) } == [.voice])
+        let incomplete: [UInt8] = [0x3E, 0, 0]
+        #expect(incomplete.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 1, data: $0) } == nil)
         let released = Array(repeating: UInt8(0), count: 6)
         #expect(released.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 1, data: $0) } == [])
     }

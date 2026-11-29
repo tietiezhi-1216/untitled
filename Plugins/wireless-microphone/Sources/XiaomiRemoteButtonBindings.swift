@@ -55,7 +55,7 @@ enum XiaomiRemoteButton: String, CaseIterable, Identifiable {
         guard reportID == 1 else { return nil }
         let offset: Int
         switch data.count {
-        case 6: offset = 0
+        case 2, 4, 6: offset = 0
         case 7 where data.first == 1: offset = 1
         default: return nil
         }

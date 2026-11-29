@@ -22,10 +22,16 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
 
     private var manager: IOHIDManager?
     private var captured: IOHIDDevice?
-    private let reportStorage = ReportStorage()
+    private var reportStorage: ReportStorage?
+    private var latestTimestamp: UInt64 = 0
 
     private final class ReportStorage {
-        let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+        let capacity: Int
+        let bytes: UnsafeMutablePointer<UInt8>
+        init(capacity: Int) {
+            self.capacity = capacity
+            bytes = .allocate(capacity: capacity)
+        }
         deinit { bytes.deallocate() }
     }
 
@@ -45,6 +51,7 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
         let owner = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(manager, Self.devicesChanged, owner)
         IOHIDManagerRegisterDeviceRemovalCallback(manager, Self.devicesChanged, owner)
+        IOHIDManagerRegisterInputReportWithTimeStampCallback(manager, Self.inputReport, owner)
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         guard result == kIOReturnSuccess else {
@@ -80,6 +87,11 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
         }
         if let captured, CFEqual(device, captured) { return }
         closeDevice()
+        let reportSize = (IOHIDDeviceGetProperty(device, kIOHIDMaxInputReportSizeKey as CFString) as? NSNumber)?.intValue ?? 512
+        guard (1...4096).contains(reportSize) else {
+            onState?(.unavailable("这只设备声明的按键报告大小不受支持。"))
+            return
+        }
         // The manager opened its matching handles nonexclusively for enumeration.
         // Reopen this single keyboard collection with a fresh, exclusive device session.
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -88,16 +100,22 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
             return
         }
         captured = device
-        IOHIDDeviceRegisterInputReportCallback(device, reportStorage.bytes, 64, Self.inputReport,
-                                               Unmanaged.passUnretained(self).toOpaque())
+        let buffer = ReportStorage(capacity: max(7, reportSize))
+        reportStorage = buffer
+        IOHIDDeviceRegisterInputReportWithTimeStampCallback(device, buffer.bytes, buffer.capacity, Self.inputReport,
+                                                           Unmanaged.passUnretained(self).toOpaque())
         onState?(.active)
     }
 
     private func closeDevice() {
         guard let device = captured else { return }
         captured = nil
-        IOHIDDeviceRegisterInputReportCallback(device, reportStorage.bytes, 64, nil, nil)
+        if let buffer = reportStorage {
+            IOHIDDeviceRegisterInputReportWithTimeStampCallback(device, buffer.bytes, buffer.capacity, nil, nil)
+        }
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        reportStorage = nil
+        latestTimestamp = 0
     }
 
     private static let devicesChanged: IOHIDDeviceCallback = { context, _, _, _ in
@@ -107,8 +125,8 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
         MainActor.assumeIsolated { owner.refreshDevice() }
     }
 
-    private static let inputReport: IOHIDReportCallback = { context, result, sender, _, reportID, report, length in
-        guard let context, let sender, result == kIOReturnSuccess, (6...7).contains(length),
+    private static let inputReport: IOHIDReportWithTimeStampCallback = { context, result, sender, _, reportID, report, length, timestamp in
+        guard let context, let sender, result == kIOReturnSuccess, (2...7).contains(length),
               let buttons = XiaomiRemoteButton.buttons(reportID: reportID, data: .init(start: report, count: length))
         else { return }
         let owner = Unmanaged<XiaomiRemoteHID>.fromOpaque(context).takeUnretainedValue()
@@ -116,6 +134,12 @@ extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
         MainActor.assumeIsolated {
             guard let captured = owner.captured,
                   UInt(bitPattern: Unmanaged.passUnretained(captured).toOpaque()) == source else { return }
+            // Both IOKit callbacks may deliver the same edge. Ignore delayed older reports;
+            // the controls reducer suppresses repeated button sets for the current timestamp.
+            if timestamp != 0 {
+                guard timestamp >= owner.latestTimestamp else { return }
+                owner.latestTimestamp = timestamp
+            }
             owner.onButtons?(buttons)
         }
     }
