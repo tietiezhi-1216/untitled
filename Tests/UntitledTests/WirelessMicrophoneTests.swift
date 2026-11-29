@@ -389,13 +389,110 @@ import UntitledPluginSDK
         let upgraded = try #require(fixture.store.installed.first)
         #expect(upgraded.manifest.id == "com.untitled.wireless-microphone")
         #expect(upgraded.manifest.version == fixture.manifest.version)
-        #expect(upgraded.commands == [command])
-        #expect(upgraded.manifest.permissions?.map(\.id) == [.bluetooth, .inputMonitoring, .accessibility])
+        #expect(upgraded.commands.contains(command))
+        #expect(upgraded.commands.filter { $0.action == .holdWirelessLocalMic }.count == 1)
+        #expect(upgraded.manifest.permissions?.map(\.id) == [.bluetooth, .inputMonitoring, .accessibility, .microphone])
         #expect(upgraded.manifest.permissions?.dropFirst().allSatisfy(\.isOptional) == true)
         #expect(fixture.link.discoveries == 0)
         try fixture.connect()
         fixture.store.uninstall(fixture.manifest.id)
         #expect(fixture.store.installed.isEmpty && fixture.controller.connection == .idle)
+    }
+
+    @Test @MainActor func voiceOnlyInputOpensOnPressIgnoresOtherKeysAndCountsRealPCM() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.connect()
+        let controls = f.controller.controls
+        try controls.setVoiceKeyMonitoring(true)
+        try controls.setVoiceShortcut(.functionTap)
+        f.remoteInput.emit([.back])
+        f.remoteInput.emit([])
+        #expect(f.remoteKeys.actions.isEmpty && !controls.preferences.mappingEnabled)
+        f.remoteInput.emit([.voice])
+        #expect(f.link.writes.last == XiaomiRemoteVoice.open && f.controller.voiceStatus == .opening)
+        f.link.emit(.control(Data([4, 0, 2, 17])))
+        f.link.emit(.audio(Fixture.frame))
+        f.remoteInput.emit([])
+        #expect(f.link.writes.last == XiaomiRemoteVoice.close(stream: 17))
+        try await wait { !f.output.isRunning }
+        #expect(f.remoteKeys.pressed == [.functionTap, .functionTap])
+        #expect(f.remoteKeys.released == [.functionTap, .functionTap])
+        #expect(f.controller.voiceReport.packets == 1 && f.controller.voiceReport.samples == 240)
+        let use = f.controller.journal.usage(days: 1)
+        #expect(use.keys["voice"] == 1 && use.keys["back"] == nil && use.sessions == 1)
+        #expect(f.controller.journal.history.isEmpty && f.controller.recordings.items.isEmpty)
+    }
+
+    @Test @MainActor func versionTwoPreferencesSurviveAndAutomaticProfilesFallBackToBase() throws {
+        let old = Data(#"{"mappingEnabled":false,"voiceShortcut":"rightCommand","buttons":{"home":{"tap":{"action":"mute"},"doubleTap":{"action":"disabled"},"hold":{"action":"disabled"}}}}"#.utf8)
+        var settings = try JSONDecoder().decode(XiaomiRemotePreferences.self, from: old)
+        try settings.validate()
+        var special = XiaomiButtonBindings()
+        special.tap = .init(action: .playPause)
+        let profile = XiaomiMappingProfile(name: "声音", applications: ["example.player"], buttons: ["home":special])
+        settings.profiles = [profile]
+        settings.selectedProfile = profile.id
+        settings.automaticProfiles = true
+        #expect(settings.activeProfile(application: "example.player") == profile.id)
+        #expect(settings.mappings(for: .home, profile: settings.activeProfile(application: "another.app")).tap.action == .mute)
+        #expect(settings.mappings(for: .home, profile: profile.id).tap.action == .playPause)
+        #expect(settings.voiceShortcut == .rightCommand)
+        let nested = XiaomiButtonBinding(action: .sequence, steps: [.init(action: .sequence)])
+        #expect(throws: PluginError.self) { try nested.validate() }
+    }
+
+    @Test @MainActor func suspendedMacroCannotPostItsRemainingStepsAfterDisconnect() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.connect()
+        try f.controller.controls.setMappingEnabled(true)
+        let sequence = XiaomiButtonBinding(action: .sequence, steps: [.init(action: .mute), .init(action: .playPause)])
+        try f.controller.controls.setBinding(sequence, button: .menu, gesture: .tap)
+        f.remoteInput.emit([.menu])
+        try await wait { f.remoteKeys.actions == [.mute] }
+        f.controller.stop()
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(f.remoteKeys.actions == [.mute])
+    }
+
+    @Test @MainActor func localRecordingRequiresOptInAndProducesACompleteWaveFile() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.connect()
+        try f.controller.recordings.setEnabled(true)
+        f.link.emit(.control(Fixture.hold))
+        f.link.emit(.audio(Fixture.frame))
+        f.link.emit(.control(Data([0])))
+        let clip = try #require(f.controller.recordings.items.first)
+        let bytes = try Data(contentsOf: clip.url)
+        #expect(String(decoding: bytes.prefix(4), as: UTF8.self) == "RIFF")
+        #expect(bytes.count == 524 && clip.seconds == 0.015)
+        try f.controller.recordings.setEnabled(false)
+        f.link.emit(.control(Fixture.hold))
+        f.link.emit(.audio(Fixture.frame))
+        f.link.emit(.control(Data([0])))
+        #expect(f.controller.recordings.items.count == 1)
+        try f.controller.recordings.delete(clip)
+        #expect(f.controller.recordings.items.isEmpty)
+    }
+
+    @Test @MainActor func boundedReconnectWaitsForSamePairedDeviceAndStopsOnCancel() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.connect()
+        try f.controller.controls.change { $0.reconnectAfterLoss = true }
+        f.link.emit(.linkedDevice(f.device.id))
+        f.link.emit(.failed("lost"))
+        #expect(f.controller.connection == .discovering)
+        let other = XiaomiVoiceRemote(id: UUID(), name: f.device.name)
+        f.link.emit(.devices([other]))
+        #expect(f.controller.connection == .discovering)
+        f.link.emit(.devices([f.device]))
+        #expect(f.controller.connection == .connecting(f.device.name))
+        f.controller.stop()
+        f.link.emit(.devices([f.device]))
+        #expect(f.controller.connection == .idle)
     }
 
     @MainActor private func wait(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
@@ -434,6 +531,8 @@ import UntitledPluginSDK
             if installLegacy {
                 var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 old["version"] = "1.0.0"
+                old["actions"] = ["shareWirelessMicrophone"]
+                old["templates"] = []
                 old["minimumHostVersion"] = "0.13.51"
                 old["permissions"] = [["id": "system.microphone", "reason": "Legacy microphone"]]
                 try store.installManifest(JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: old)))

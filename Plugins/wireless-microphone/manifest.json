@@ -2,13 +2,23 @@
   "schemaVersion": 2,
   "id": "com.untitled.wireless-microphone",
   "name": "无线麦",
-  "version": "2.1.0",
-  "summary": "连接小米蓝牙遥控器 2 和 2 Pro，按住语音键收音，在遥控器示意图上配置按键。",
+  "version": "3.0.0",
+  "summary": "按小米蓝牙遥控器 2 Pro 的实物布局配置按键、按住说话、选择回环麦克风并查看本机使用记录。",
   "author": "tietiezhi-1216",
   "repository": "https://github.com/tietiezhi-1216/untitled",
-  "minimumHostVersion": "0.13.63",
-  "actions": ["shareWirelessMicrophone"],
-  "templates": [],
+  "minimumHostVersion": "0.14.0",
+  "actions": [
+    "shareWirelessMicrophone",
+    "holdWirelessLocalMic"
+  ],
+  "templates": [
+    {
+      "id": "wirelessMicrophone.localHold",
+      "title": "按住使用 Mac 麦克风",
+      "action": "holdWirelessLocalMic",
+      "installByDefault": true
+    }
+  ],
   "permissions": [
     {
       "id": "system.bluetooth",
@@ -16,36 +26,120 @@
     },
     {
       "id": "system.inputMonitoring",
-      "reason": "启用按键映射后读取小米遥控器按键",
+      "reason": "按需监听小米遥控器语音键，或接管其普通按键映射",
       "optional": true
     },
     {
       "id": "system.accessibility",
-      "reason": "执行配置的键盘快捷键、媒体操作和语音触发键",
+      "reason": "执行配置的按键和聚焦动作，可选记录本次听写插入的文字",
+      "optional": true
+    },
+    {
+      "id": "system.microphone",
+      "reason": "主动选择使用 Mac 备用麦克风时采集其声音",
       "optional": true
     }
   ],
-  "icon": { "symbol": "mic.fill", "tint": "#267F87" },
+  "icon": {
+    "symbol": "mic.fill",
+    "tint": "#267F87"
+  },
   "ui": {
     "version": 1,
     "icon": "mic.fill",
     "slots": {
       "header.leading": [
-        { "id": "icon", "kind": "component", "component": "host.icon" },
-        { "id": "identity", "kind": "component", "component": "host.identity" }
+        {
+          "id": "icon",
+          "kind": "component",
+          "component": "host.icon"
+        },
+        {
+          "id": "identity",
+          "kind": "component",
+          "component": "host.identity"
+        }
       ],
       "header.trailing": [
-        { "id": "enabled", "kind": "component", "component": "host.enabled" },
-        { "id": "more", "kind": "component", "component": "host.more" },
-        { "id": "info", "kind": "component", "component": "host.info" }
+        {
+          "id": "shortcut",
+          "kind": "button",
+          "symbol": "keyboard",
+          "panel": "shortcuts"
+        },
+        {
+          "id": "enabled",
+          "kind": "component",
+          "component": "host.enabled"
+        },
+        {
+          "id": "more",
+          "kind": "component",
+          "component": "host.more"
+        },
+        {
+          "id": "info",
+          "kind": "component",
+          "component": "host.info"
+        }
       ],
       "content": [
-        { "id": "dashboard", "kind": "component", "component": "wirelessMicrophone.dashboard" }
+        {
+          "id": "dashboard",
+          "kind": "component",
+          "component": "wirelessMicrophone.dashboard"
+        }
       ],
       "menuBar": [
-        { "id": "menu.open", "kind": "button", "command": "host.openPlugin" },
-        { "id": "menu.toggle", "kind": "button", "command": "wirelessMicrophone.toggle" }
+        {
+          "id": "menu.open",
+          "kind": "button",
+          "command": "host.openPlugin"
+        },
+        {
+          "id": "menu.toggle",
+          "kind": "button",
+          "command": "wirelessMicrophone.toggle"
+        }
       ]
-    }
+    },
+    "panels": [
+      {
+        "id": "shortcuts",
+        "title": "无线麦快捷键",
+        "width": 700,
+        "height": 520,
+        "slots": {
+          "toolbar.leading": [
+            {
+              "id": "shortcut.heading",
+              "kind": "component",
+              "component": "host.commandHeading"
+            }
+          ],
+          "toolbar.trailing": [
+            {
+              "id": "shortcut.add",
+              "kind": "component",
+              "component": "host.addCommand"
+            }
+          ],
+          "content": [
+            {
+              "id": "shortcut.commands",
+              "kind": "component",
+              "component": "host.commands"
+            }
+          ],
+          "footer.leading": [
+            {
+              "id": "shortcut.status",
+              "kind": "component",
+              "component": "host.commandStatus"
+            }
+          ]
+        }
+      }
+    ]
   }
 }

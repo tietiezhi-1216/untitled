@@ -10,8 +10,11 @@ enum XiaomiRemoteInputState: Equatable {
     var onButtons: ((Set<XiaomiRemoteButton>) -> Void)? { get set }
     var onState: ((XiaomiRemoteInputState) -> Void)? { get set }
     func start()
+    func startVoiceOnly()
     func stop()
 }
+
+extension XiaomiRemoteInput { func startVoiceOnly() { start() } }
 
 @MainActor final class XiaomiRemoteHID: XiaomiRemoteInput {
     var onButtons: ((Set<XiaomiRemoteButton>) -> Void)?
@@ -26,8 +29,12 @@ enum XiaomiRemoteInputState: Equatable {
         deinit { bytes.deallocate() }
     }
 
-    func start() {
+    private var exclusive = true
+    func start() { open(exclusive: true) }
+    func startVoiceOnly() { open(exclusive: false) }
+    private func open(exclusive: Bool) {
         guard manager == nil else { return }
+        self.exclusive = exclusive
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         IOHIDManagerSetDeviceMatching(manager, [
             kIOHIDVendorIDKey: 0x2717,
@@ -76,7 +83,7 @@ enum XiaomiRemoteInputState: Equatable {
         // The manager opened its matching handles nonexclusively for enumeration.
         // Reopen this single keyboard collection with a fresh, exclusive device session.
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
-        guard IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) == kIOReturnSuccess else {
+        guard IOHIDDeviceOpen(device, IOOptionBits(exclusive ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
             onState?(.unavailable("遥控器的按键接口无法接管。请关闭正在使用这只遥控器的映射工具后重试。"))
             return
         }

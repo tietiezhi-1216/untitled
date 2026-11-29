@@ -36,6 +36,12 @@ public:
 private:
     std::shared_ptr<MicrophoneLoopback> ring_;
 };
+// A few voice-input clients enumerate USB microphones but filter virtual transports.
+class CompatibleInput : public aspl::Device {
+public:
+    using aspl::Device::Device;
+    UInt32 GetTransportType() const override { return kAudioDeviceTransportTypeUSB; }
+};
 class HiddenFeed : public aspl::Device {
 public:
     using aspl::Device::Device;
@@ -52,7 +58,7 @@ std::shared_ptr<aspl::Driver> MakeDriver() {
     params.ConfigurationApplicationBundleID = "com.untitled.app";
     params.SampleRate = 48000; params.ChannelCount = 1;
     params.CanBeDefaultForSystemSounds = false;
-    auto input = std::make_shared<aspl::Device>(context, params);
+    auto input = std::make_shared<CompatibleInput>(context, params);
     auto inputHandler = std::make_shared<InputHandler>(ring);
     input->SetControlHandler(inputHandler); input->SetIOHandler(inputHandler);
     aspl::StreamParameters stream;

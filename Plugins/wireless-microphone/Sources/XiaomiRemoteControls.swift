@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import UntitledPluginSDK
@@ -8,6 +9,15 @@ import UntitledPluginSDK
     @Published private(set) var inputState: XiaomiRemoteInputState = .off
     @Published private(set) var configurationIssue: String?
 
+    let feedback = WirelessMicrophoneFeedback()
+    var onAction: ((XiaomiButtonAction) -> Void)?
+    var onLongRecording: (() throws -> Void)?
+    var onPress: ((XiaomiRemoteButton) -> Void)?
+    var onVoicePress: (() -> Void)?
+    private var execution: Task<Void, Never>?
+    private var heldKeys: [XiaomiRemoteButton: () -> Void] = [:]
+    @Published private(set) var lastAction: String?
+    private var pressedBindings: [XiaomiRemoteButton: XiaomiButtonBindings] = [:]
     var onVoiceRelease: (() -> Void)?
 
     private let input: any XiaomiRemoteInput
@@ -21,6 +31,7 @@ import UntitledPluginSDK
     private var downTasks: [XiaomiRemoteButton: Task<Void, Never>] = [:]
     private var singleTapTasks: [XiaomiRemoteButton: Task<Void, Never>] = [:]
     private var consumedReleases: Set<XiaomiRemoteButton> = []
+    private let voiceInput = XiaomiVoiceInputSource()
     private var heldVoiceShortcut: XiaomiVoiceShortcut?
     private static let mappingPermissions: Set<HostPermissionID> = [.accessibility, .inputMonitoring]
 
@@ -59,13 +70,44 @@ import UntitledPluginSDK
         restartInput()
     }
 
+    func configurePushToTalk(_ trigger: XiaomiVoiceShortcut) throws {
+        var needed: Set<HostPermissionID> = [.inputMonitoring]
+        if trigger != .none { needed.insert(.accessibility) }
+        try permissions.require(needed)
+        try change { $0.voiceKeyMonitoring = true; $0.voiceShortcut = trigger }
+        releaseVoiceShortcut()
+        restartInput()
+    }
+
+    func setVoiceKeyMonitoring(_ enabled: Bool) throws {
+        if enabled { try permissions.require([.inputMonitoring]) }
+        try change { $0.voiceKeyMonitoring = enabled }
+        restartInput()
+    }
+
+    func setHoldMode(_ mode: XiaomiHoldMode, for button: XiaomiRemoteButton) throws {
+        try change { updated in
+            var row = updated.mappings(for: button, profile: updated.selectedProfile)
+            row.heldMode = mode
+            if let id = updated.selectedProfile, let i = updated.profiles?.firstIndex(where: { $0.id == id }) {
+                updated.profiles?[i].buttons[button.rawValue] = row
+            } else { updated[button] = row }
+        }
+    }
+
     func setBinding(_ binding: XiaomiButtonBinding, button: XiaomiRemoteButton, gesture: XiaomiButtonGesture) throws {
         guard button != .voice else { return }
         try binding.validate()
         var updated = preferences
-        var mappings = updated[button]
-        mappings[gesture] = binding
-        updated[button] = mappings
+        if let id = updated.selectedProfile, let index = updated.profiles?.firstIndex(where: { $0.id == id }) {
+            var mappings = updated.mappings(for: button, profile: id)
+            mappings[gesture] = binding
+            updated.profiles?[index].buttons[button.rawValue] = mappings
+        } else {
+            var mappings = updated[button]
+            mappings[gesture] = binding
+            updated[button] = mappings
+        }
         try save(updated)
         cancelGestureTasks()
         consumedReleases = pressed
@@ -88,20 +130,51 @@ import UntitledPluginSDK
 
     func pressVoiceShortcut() {
         let shortcut = preferences.voiceShortcut
-        guard heldVoiceShortcut == nil, shortcut != .none,
-              permissions.isAuthorized(.accessibility), !HotKeyRecordingSession.isRecording,
-              output.pressVoiceShortcut(shortcut) else { return }
+        guard heldVoiceShortcut == nil, shortcut != .none, permissions.isAuthorized(.accessibility),
+              !HotKeyRecordingSession.isRecording else { return }
+        voiceInput.use(preferences.voiceInputSource)
+        guard output.pressVoiceShortcut(shortcut) else { voiceInput.restore(); return }
+        if shortcut == .functionTap { output.releaseVoiceShortcut(shortcut) }
         heldVoiceShortcut = shortcut
     }
 
     func releaseVoiceShortcut() {
+        defer { voiceInput.restore() }
         guard let shortcut = heldVoiceShortcut else { return }
         heldVoiceShortcut = nil
+        if shortcut == .functionTap {
+            guard permissions.isAuthorized(.accessibility), output.pressVoiceShortcut(shortcut) else { return }
+        }
         output.releaseVoiceShortcut(shortcut)
     }
 
     func validateHeldVoiceShortcut() {
         if heldVoiceShortcut != nil, !permissions.isAuthorized(.accessibility) { releaseVoiceShortcut() }
+    }
+
+    func require(_ permission: HostPermissionID) throws { try permissions.require([permission]) }
+    func authorized(_ permission: HostPermissionID) -> Bool { permissions.isAuthorized(permission) }
+
+    func change(_ edit: (inout XiaomiRemotePreferences) -> Void) throws {
+        var next = preferences
+        edit(&next)
+        try next.validate()
+        try save(next)
+        cancelGestureTasks()
+        consumedReleases = pressed
+    }
+
+    func importSettings(_ settings: XiaomiRemotePreferences) throws {
+        try settings.validate()
+        var next = settings
+        // Import configuration only. Device access and physical takeover are local decisions.
+        next.mappingEnabled = preferences.mappingEnabled
+        next.voiceKeyMonitoring = preferences.voiceKeyMonitoring
+        next.experimentalOpen = preferences.experimentalOpen
+        next.rememberedDevices = preferences.rememberedDevices
+        next.voiceShortcut = preferences.voiceShortcut
+        try save(next)
+        restartInput()
     }
 
     private func save(_ updated: XiaomiRemotePreferences) throws {
@@ -115,12 +188,12 @@ import UntitledPluginSDK
 
     private func restartInput() {
         stopInput()
-        guard connected, preferences.mappingEnabled else { return }
+        guard connected, preferences.mappingEnabled || preferences.voiceKeyMonitoring == true else { return }
         guard hasMappingAccess else {
             inputState = .unavailable("请在权限管理中允许输入监控和辅助功能，然后重试按键映射。")
             return
         }
-        input.start()
+        if preferences.mappingEnabled { input.start() } else { input.startVoiceOnly() }
         permissionCheck = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) }
@@ -138,11 +211,12 @@ import UntitledPluginSDK
         permissionCheck?.cancel()
         permissionCheck = nil
         input.stop()
+        feedback.hide()
         clearGestures()
     }
 
     private var hasMappingAccess: Bool {
-        Self.mappingPermissions.allSatisfy { permissions.isAuthorized($0) }
+        permissions.isAuthorized(.inputMonitoring) && (!preferences.mappingEnabled || permissions.isAuthorized(.accessibility))
     }
 
     private func mappingAccessLost() {
@@ -154,6 +228,7 @@ import UntitledPluginSDK
     private func receive(_ buttons: Set<XiaomiRemoteButton>) {
         guard connected, inputState == .active else { return }
         guard hasMappingAccess else { mappingAccessLost(); return }
+        let buttons = preferences.mappingEnabled ? buttons : buttons.intersection([.voice])
         let old = pressed
         guard old != buttons else { return }
         pressed = buttons
@@ -161,41 +236,58 @@ import UntitledPluginSDK
             if old.contains(button), !buttons.contains(button) {
                 if button == .voice { onVoiceRelease?() }
                 else { release(button) }
-            } else if buttons.contains(button), !old.contains(button), button != .voice {
-                press(button)
+            } else if buttons.contains(button), !old.contains(button) {
+                if button == .voice { onVoicePress?() }
+                else {
+                    onPress?(button)
+                    press(button)
+                }
             }
         }
     }
 
     private func press(_ button: XiaomiRemoteButton) {
-        let binding = preferences[button]
+        let app = XiaomiApplicationAccess.front?.bundleIdentifier
+        let binding = preferences.mappings(for: button, profile: preferences.activeProfile(application: app))
+        pressedBindings[button] = binding
         if let pending = singleTapTasks.removeValue(forKey: button) {
             pending.cancel()
             consumedReleases.insert(button)
             perform(binding.doubleTap, for: button)
         } else if binding.hold.isConfigured {
             downTasks[button] = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .milliseconds(550)) }
+                do { try await Task.sleep(for: .milliseconds(self?.preferences.longPressMilliseconds ?? 550)) }
                 catch { return }
                 guard let self else { return }
                 self.consumedReleases.insert(button)
-                self.perform(binding.hold, for: button)
+                if binding.heldMode == .holdLong {
+                    self.hold(binding.hold, for: button)
+                } else {
+                    self.perform(binding.hold, for: button)
+                    if binding.heldMode == .repeatLong, self.canRepeat(binding.hold) { self.repeatTap(binding.hold, for: button) }
+                }
             }
         } else if !binding.doubleTap.isConfigured {
             consumedReleases.insert(button)
-            perform(binding.tap, for: button)
-            let repeatable = binding.tap.action == .standard || binding.tap.action == .volumeUp || binding.tap.action == .volumeDown
-            if button.repeatsWhileHeld && repeatable { repeatTap(binding.tap, for: button) }
+            if binding.heldMode == .holdTap { hold(binding.tap, for: button) }
+            else {
+                perform(binding.tap, for: button)
+                let mode = binding.heldMode ?? .automatic
+                if canRepeat(binding.tap), mode == .repeatTap || (mode == .automatic && button.repeatsWhileHeld) {
+                    repeatTap(binding.tap, for: button)
+                }
+            }
         }
     }
 
     private func release(_ button: XiaomiRemoteButton) {
+        heldKeys.removeValue(forKey: button)?()
         downTasks.removeValue(forKey: button)?.cancel()
+        let binding = pressedBindings.removeValue(forKey: button) ?? preferences[button]
         guard consumedReleases.remove(button) == nil else { return }
-        let binding = preferences[button]
         if binding.doubleTap.isConfigured {
             singleTapTasks[button] = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .milliseconds(300)) }
+                do { try await Task.sleep(for: .milliseconds(self?.preferences.doubleTapMilliseconds ?? 300)) }
                 catch { return }
                 self?.singleTapTasks.removeValue(forKey: button)
                 self?.perform(binding.tap, for: button)
@@ -203,6 +295,24 @@ import UntitledPluginSDK
         } else {
             perform(binding.tap, for: button)
         }
+    }
+
+    private func canRepeat(_ binding: XiaomiButtonBinding) -> Bool {
+        switch binding.action {
+        case .standard, .volumeUp, .volumeDown, .scroll, .preset, .shortcut: true
+        case .pointer: [.up,.down,.left,.right].contains(binding.pointer)
+        default: false
+        }
+    }
+
+    private func hold(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) {
+        guard connected, hasMappingAccess, !HotKeyRecordingSession.isRecording else { return }
+        guard let release = output.holdKey(binding, for: button) else {
+            configurationIssue = "保持按键需要可按住的键盘动作。"
+            return
+        }
+        heldKeys[button] = release
+        reportAction(binding, button: button)
     }
 
     private func repeatTap(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) {
@@ -222,10 +332,64 @@ import UntitledPluginSDK
     private func perform(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) {
         guard connected, inputState == .active, binding.isConfigured, !HotKeyRecordingSession.isRecording else { return }
         guard hasMappingAccess else { mappingAccessLost(); return }
-        output.perform(binding, for: button)
+        reportAction(binding, button: button)
+        if [.sequence, .focus, .scroll, .phrase, .openApplication, .longRecording].contains(binding.action) {
+            execution?.cancel()
+            execution = Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let steps = binding.action == .sequence ? binding.steps ?? [] : [binding]
+                    for (index, step) in steps.enumerated() {
+                        if index > 0 { try await Task.sleep(for: .milliseconds(120)) }
+                        try Task.checkCancellation()
+                        guard self.connected, self.inputState == .active, self.hasMappingAccess,
+                              !HotKeyRecordingSession.isRecording else { return }
+                        try await self.performStep(step, button: button)
+                    }
+                } catch is CancellationError {} catch { self.configurationIssue = error.localizedDescription }
+            }
+        } else { output.perform(binding, for: button) }
+    }
+
+    private func performStep(_ binding: XiaomiButtonBinding, button: XiaomiRemoteButton) async throws {
+        let rule = XiaomiApplicationAccess.front?.bundleIdentifier.flatMap { preferences.applicationRules?[$0] }
+        switch binding.action {
+        case .focus: try XiaomiApplicationAccess.focus(rule: rule)
+        case .scroll: XiaomiApplicationAccess.scroll(binding.scroll ?? .pageDown, rule: rule)
+        case .phrase: if let phrase = binding.phrase { try XiaomiApplicationAccess.typePhrase(phrase) }
+        case .openApplication:
+            guard let id = binding.application, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+                throw PluginError.invalid("找不到已选择的应用。请重新选择。")
+            }
+            let target = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            guard let action = binding.afterOpen, action != .activate else { return }
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(80))
+                if target.isActive { break }
+            }
+            try Task.checkCancellation()
+            guard target.isActive, connected, hasMappingAccess, !HotKeyRecordingSession.isRecording else { return }
+            if action == .focus { try XiaomiApplicationAccess.focus(rule: preferences.applicationRules?[id]) }
+            else if let shortcut = binding.shortcut { output.perform(.init(action: .shortcut, shortcut: shortcut), for: button) }
+        case .longRecording: try onLongRecording?()
+        case .sequence: break
+        default: output.perform(binding, for: button)
+        }
+    }
+
+    private func reportAction(_ binding: XiaomiButtonBinding, button: XiaomiRemoteButton) {
+        let text = button.title + " · " + binding.summary
+        lastAction = text
+        onAction?(binding.action)
+        if preferences.showFeedback == true { feedback.show(text) }
     }
 
     private func cancelGestureTasks() {
+        execution?.cancel()
+        execution = nil
+        for release in heldKeys.values { release() }
+        heldKeys.removeAll()
+        pressedBindings.removeAll()
         for task in downTasks.values { task.cancel() }
         for task in singleTapTasks.values { task.cancel() }
         downTasks.removeAll()

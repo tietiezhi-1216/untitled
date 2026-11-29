@@ -25,7 +25,7 @@ import UntitledPluginSDK
     var isTalking: Bool { voiceStatus == .receiving }
     @Published private(set) var level: Double = 0
 
-    var isRunning: Bool { connection != .idle }
+    var isRunning: Bool { connection != .idle || localInput.mode != .idle }
     var isAllowed: () -> Bool = { false }
     var requireBluetooth: () throws -> Void = { throw PluginError.invalid("请先启用无线麦。") }
     var openBluetoothSettings: () -> Bool = {
@@ -33,6 +33,30 @@ import UntitledPluginSDK
         return NSWorkspace.shared.open(url)
     }
 
+    let recordings = WirelessMicrophoneRecordings()
+    @Published private(set) var manualSession = false
+    let agentAccess = WirelessMicrophoneAgentAccess()
+    let journal = WirelessMicrophoneJournal()
+    let localInput = WirelessMicrophoneLocalInput()
+    @Published private(set) var routes: [SharingAudioDevice] = []
+    @Published private(set) var hardwareInputs: [SharingAudioDevice] = []
+    @Published private(set) var battery: Int?
+    private var activeDevice: UUID?
+    private var reconnectTarget: String?
+    struct VoiceReport: Equatable {
+        var keyObserved = false
+        var requestedOpen = false
+        var streamStarted = false
+        var samples = 0
+        var packets = 0
+        var peak = 0.0
+    }
+    @Published private(set) var voiceReport = VoiceReport()
+    private var receivedPackets = 0
+    private var highestLevel = 0.0
+    private var decodedSamples = 0
+    private var shortcutOwner: UUID?
+    private var localCaptureBegan: Date?
     let controls: XiaomiRemoteControls
     private let link: any XiaomiRemoteLink
     private let output: any WirelessMicrophoneAudio
@@ -57,6 +81,14 @@ import UntitledPluginSDK
         self.output = output
         self.controls = controls
         link.onEvent = { [weak self] event in self?.receive(event) }
+        localInput.onPCM = { [weak self] samples in self?.recordings.append(samples) }
+        controls.onLongRecording = { [weak self] in try self?.toggleRemoteSession() }
+        controls.onAction = { [weak self] action in self?.journal.action(action) }
+        controls.onPress = { [weak self] button in self?.journal.keyDown(button) }
+        controls.onVoicePress = { [weak self] in
+            self?.voiceReport = VoiceReport(keyObserved: true)
+            self?.openRequestedVoice()
+        }
         controls.onVoiceRelease = { [weak self] in self?.releaseRequestedVoice() }
     }
 
@@ -75,11 +107,22 @@ import UntitledPluginSDK
         link.discover()
     }
 
+    func reconnect(_ remembered: XiaomiRememberedDevice) throws {
+        guard connection == .idle || connection == .choosing else { return }
+        try discover()
+        reconnectTarget = remembered.id
+        if let match = devices.first(where: { !$0.needsPairing && XiaomiRememberedDevice.key($0.id) == remembered.id }) {
+            try connect(match.id)
+        }
+    }
+
     func connect(_ id: UUID) throws {
         guard isAllowed(), connection == .discovering || connection == .choosing,
               let device = devices.first(where: { $0.id == id }) else { return }
         try requireBluetooth()
         issue = nil
+        activeDevice = id
+        reconnectTarget = nil
         if device.needsPairing {
             beginPairing(named: device.name)
         } else {
@@ -148,7 +191,15 @@ import UntitledPluginSDK
         connectionDeadline = nil
         closeRemoteStream()
         endVoice(drain: false)
+        localInput.stop()
+        shortcutOwner = nil
+        journal.stop()
+        recordings.stopPlayback()
+        manualSession = false
         controls.setConnected(false)
+        battery = nil
+        activeDevice = nil
+        reconnectTarget = nil
         link.stop()
         lifecycle.removeAll()
         frameBytes = nil
@@ -162,17 +213,96 @@ import UntitledPluginSDK
     }
 
     func refreshAudioDevice() {
+        let newRoutes = output.routes
+        if routes != newRoutes { routes = newRoutes }
+        let hardware = SharingAudioDevices.hardwareInputs()
+        if hardwareInputs != hardware { hardwareInputs = hardware }
+        refreshRoute()
+    }
+
+    private func refreshRoute() {
+        output.configure(uid: controls.preferences.outputUID, gain: controls.preferences.gain ?? 1)
         let name = output.inputName
         if inputName != name { inputName = name }
         outputIssue = nil
     }
 
+    func setRoute(_ uid: String?) throws {
+        guard voiceStatus == .idle, localInput.mode == .idle else { throw PluginError.invalid("请先结束当前音频会话。") }
+        try controls.change { $0.outputUID = uid }
+        refreshRoute()
+    }
+
+    func setGain(_ value: Double) throws {
+        try controls.change { $0.gain = value }
+        refreshRoute()
+    }
+
+    func startTone() throws {
+        guard isAllowed(), voiceStatus == .idle, localInput.mode == .idle else { return }
+        if lifecycle.isEmpty { observeSessionEnd() }
+        try localInput.startTone(uid: controls.preferences.outputUID, gain: controls.preferences.gain ?? 1)
+    }
+
+    func startLocalMic(owner: UUID? = nil) throws {
+        guard isAllowed(), voiceStatus == .idle, localInput.mode == .idle else { return }
+        try controls.require(.microphone)
+        if lifecycle.isEmpty { observeSessionEnd() }
+        try localInput.startMicrophone(settings: controls.preferences, allowed: { [weak self] in
+            self?.isAllowed() == true && self?.controls.authorized(.microphone) == true
+        }, onStart: { [weak self] routed in
+            guard let self else { return }
+            self.localCaptureBegan = .now
+            self.recordings.begin()
+            if routed { self.startVoiceDestination() }
+        }, onEnd: { [weak self] samples in
+            guard let self else { return }
+            self.controls.releaseVoiceShortcut()
+            self.journal.finishCapture(hasAudio: samples)
+            self.recordings.finish(save: samples)
+            if samples, let began = self.localCaptureBegan { self.journal.voiceFinished(seconds: Date().timeIntervalSince(began)) }
+            self.localCaptureBegan = nil
+            self.shortcutOwner = nil
+        })
+        shortcutOwner = owner
+    }
+
+    func stopLocalMic(owner: UUID? = nil) {
+        if owner == nil || owner == shortcutOwner { localInput.stop() }
+    }
+
+    func toggleRemoteSession() throws {
+        guard isAllowed(), case .connected = connection, controls.preferences.experimentalOpen == true else {
+            throw PluginError.invalid("请连接遥控器并在「连接与语音」启用实验性手动开麦。")
+        }
+        if manualSession {
+            closeRemoteStream()
+            endVoice(drain: true)
+            manualSession = false
+        } else if voiceStatus == .idle {
+            openRequestedVoice()
+            manualSession = voiceStatus == .opening
+        }
+    }
+
+    private func startVoiceDestination() {
+        if controls.preferences.voiceShortcut != .none {
+            journal.startCapture { [weak self] in self?.isAllowed() == true && self?.controls.authorized(.accessibility) == true }
+        }
+        controls.pressVoiceShortcut()
+    }
+
     private func receive(_ event: XiaomiRemoteLinkEvent) {
-        guard isRunning else { return }
+        guard connection != .idle else { return }
         guard isAllowed() else { stop(); return }
         switch event {
         case .devices(let devices):
-            if connection == .discovering { self.devices = devices }
+            if connection == .discovering {
+                self.devices = devices
+                if let id = reconnectTarget, let remote = devices.first(where: { XiaomiRememberedDevice.key($0.id) == id && !$0.needsPairing }) {
+                    do { try connect(remote.id) } catch { stop(reason: error.localizedDescription) }
+                }
+            }
         case .progress(let progress):
             if case .connecting = connection { showProgress(progress) }
         case .startingPairing:
@@ -203,6 +333,8 @@ import UntitledPluginSDK
             self.devices = devices
             issue = message
             connection = .choosing
+        case .linkedDevice(let id): activeDevice = id
+        case .battery(let value): battery = value
         case .subscribed:
             guard case .connecting = connection else { return }
             showProgress(.capabilities)
@@ -214,7 +346,14 @@ import UntitledPluginSDK
         case .audio(let data):
             receiveAudio(data)
         case .failed(let message):
+            let lost: UUID?
+            if case .connected = connection, controls.preferences.reconnectAfterLoss == true { lost = activeDevice }
+            else { lost = nil }
             stop(reason: message)
+            if let lost {
+                reconnectTarget = XiaomiRememberedDevice.key(lost)
+                do { try discover() } catch { stop(reason: error.localizedDescription) }
+            }
         }
     }
 
@@ -226,11 +365,20 @@ import UntitledPluginSDK
             connectionDeadline = nil
             frameBytes = size
             connection = .connected(name)
+            if let activeDevice {
+                let entry = XiaomiRememberedDevice(id: XiaomiRememberedDevice.key(activeDevice), name: String(name.prefix(80)))
+                if controls.preferences.rememberedDevices?.first?.id != entry.id {
+                    do { try controls.change { prefs in
+                        prefs.rememberedDevices = [entry] + Array((prefs.rememberedDevices ?? []).filter { $0.id != entry.id }.prefix(11))
+                    } } catch { issue = "设备已连接，本机未能保存重连记录。" }
+                }
+            }
             controls.setConnected(true)
             refreshAudioDevice()
         case .incompatibleCapabilities:
             if case .connecting = connection { stop(reason: "遥控器语音格式不兼容。请使用小米蓝牙遥控器 2 或 2 Pro。") }
         case .requestOpen:
+            if voiceStatus == .idle { voiceReport = VoiceReport(keyObserved: true) }
             openRequestedVoice()
         case .openRejected:
             guard voiceStatus == .opening else { return }
@@ -239,7 +387,7 @@ import UntitledPluginSDK
         case .start(let reason, let codec, let stream):
             guard case .connected = connection, let frameBytes, streamID != stream else { return }
             let isHold = reason == 0x03 && (1...0x80).contains(stream)
-            let isRequested = reason == 0x00 && stream == XiaomiRemoteVoice.requestedStream && voiceStatus == .opening
+            let isRequested = voiceStatus == .opening && (reason == 0x00 || reason == 0x03)
             guard codec == XiaomiRemoteVoice.codec16k, isHold || isRequested else {
                 try? link.send(XiaomiRemoteVoice.close(stream: stream))
                 if streamID == nil {
@@ -273,6 +421,7 @@ import UntitledPluginSDK
         // Answer one request sent by the remote's voice key. A late response cannot open another session.
         issue = nil
         voiceStatus = .opening
+        voiceReport.requestedOpen = true
         voiceOpenDeadline = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(2)) }
             catch { return }
@@ -282,12 +431,15 @@ import UntitledPluginSDK
     }
 
     private func releaseRequestedVoice() {
-        guard voiceStatus == .opening || streamID == XiaomiRemoteVoice.requestedStream else { return }
+        guard voiceStatus != .idle else { return }
         closeRemoteStream()
         endVoice(drain: true)
     }
 
     private func beginVoice(stream: UInt8, frameBytes: Int) {
+        localInput.stop()
+        let wasOpening = voiceStatus == .opening
+        let manual = manualSession
         let sync = initialSync
         endVoice(drain: true)
         drainTask?.cancel()
@@ -303,11 +455,15 @@ import UntitledPluginSDK
         lastPacket = now
         lastLevel = nil
         issue = nil
-        refreshAudioDevice()
+        refreshRoute()
         shouldFeed = inputName != nil
-        if shouldFeed { controls.pressVoiceShortcut() }
+        if shouldFeed { startVoiceDestination() }
         else { output.stop() }
+        if !wasOpening { voiceReport = VoiceReport(keyObserved: true) }
+        voiceReport.streamStarted = true
         voiceStatus = .receiving
+        manualSession = manual
+        recordings.begin()
 
         voiceWatchdog = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -316,7 +472,7 @@ import UntitledPluginSDK
                 guard let self, let lastPacket = self.lastPacket else { return }
                 self.controls.validateHeldVoiceShortcut()
                 let tick = ContinuousClock.now
-                if tick - lastPacket >= .seconds(2) || tick - now >= .seconds(65) {
+                if tick - lastPacket >= .seconds(2) || tick - now >= .seconds(self.manualSession ? 300 : 65) {
                     self.interruptVoice("语音已停止。请松开并重新按住遥控器语音键。")
                     return
                 }
@@ -327,9 +483,14 @@ import UntitledPluginSDK
     private func receiveAudio(_ data: Data) {
         guard streamID != nil, !data.isEmpty, data.count <= 512 else { return }
         lastPacket = .now
+        receivedPackets += 1
         guard let samples = decoder?.append(data), !samples.isEmpty else { return }
+        if decodedSamples == 0 { journal.keyDown(.voice) }
+        decodedSamples += samples.count
+        recordings.append(samples)
         if !didReceiveVoice { didReceiveVoice = true }
         for sample in samples { peak = max(peak, abs(Int(sample))) }
+        highestLevel = max(highestLevel, Double(peak) / 32768)
         let now = ContinuousClock.now
         if lastLevel.map({ now - $0 >= .milliseconds(100) }) ?? true {
             level = Double(peak) / 32_768
@@ -362,6 +523,18 @@ import UntitledPluginSDK
     private func endVoice(drain: Bool) {
         voiceOpenDeadline?.cancel()
         voiceOpenDeadline = nil
+        if voiceStatus == .receiving {
+            voiceReport.samples = decodedSamples
+            voiceReport.packets = receivedPackets
+            voiceReport.peak = highestLevel
+            recordings.finish(save: decodedSamples > 0)
+            journal.voiceFinished(seconds: Double(decodedSamples) / Double(XiaomiRemoteVoice.sampleRate))
+            journal.finishCapture(hasAudio: drain && decodedSamples > 0 && shouldFeed)
+        }
+        decodedSamples = 0
+        receivedPackets = 0
+        highestLevel = 0
+        manualSession = false
         if voiceStatus != .idle { voiceStatus = .idle }
         voiceWatchdog?.cancel()
         voiceWatchdog = nil

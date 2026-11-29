@@ -58,7 +58,7 @@ enum DictationInputDevices {
                   let name = string(id, kAudioObjectPropertyName) else { return nil }
             let transport = number(id, kAudioDevicePropertyTransportType)
             return .init(id: uid, name: String(name.prefix(256)), objectID: id,
-                         isVirtual: transport == kAudioDeviceTransportTypeVirtual || transport == kAudioDeviceTransportTypeAggregate)
+                         isVirtual: uid == "com.untitled.app.microphone.input.v1" || transport == kAudioDeviceTransportTypeVirtual || transport == kAudioDeviceTransportTypeAggregate)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         return (devices, devices.first(where: { $0.objectID == defaultID })?.id)
     }
