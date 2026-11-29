@@ -13,13 +13,17 @@ import UntitledPluginSDK
 @Suite(.serialized) struct PluginInterfaceTests {
     @Test @MainActor func officialPluginsDeclareTheirOwnLayout() throws {
         let registry = PluginComposition.makeUIRegistry()
-        for name in ["global-shortcuts", "screenshot", "peripheral-sharing", "wireless-microphone"] {
+        for name in ["global-shortcuts", "screenshot", "peripheral-sharing", "doubao-speech-input", "wireless-microphone"] {
             let data = try Data(contentsOf: URL(fileURLWithPath: "Plugins/\(name)/manifest.json"))
             let manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
             try manifest.validate()
             try registry.validate(manifest)
             #expect(registry.interface(for: manifest) == manifest.ui)
             #expect(manifest.ui?.items(in: .headerLeading).first?.component == "host.icon")
+            let interface = try #require(manifest.ui)
+            for name in [manifest.icon?.symbol, interface.icon].compactMap({ $0 }) + interface.allItems.compactMap(\.symbol) {
+                #expect(availablePluginSymbol(name) == name)
+            }
         }
     }
 
@@ -59,7 +63,6 @@ import UntitledPluginSDK
         let data = try Data(contentsOf: URL(fileURLWithPath: "Plugins/screenshot/manifest.json"))
         var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         json["schemaVersion"] = 1; json["minimumHostVersion"] = "0.3.0"; json.removeValue(forKey: "ui"); json.removeValue(forKey: "permissions")
-        json.removeValue(forKey: "storefront")
         json["templates"] = (json["templates"] as? [[String: Any]])?.map { template in
             var old = template; old.removeValue(forKey: "defaultHotKey"); old.removeValue(forKey: "installByDefault"); return old
         }

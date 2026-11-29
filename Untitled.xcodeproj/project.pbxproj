@@ -30,10 +30,6 @@
 			isa = PBXBuildFile;
 			fileRef = D1C700000000000000000012;
 		};
-		D1C700000000000000000036 = {
-			isa = PBXBuildFile;
-			fileRef = D1C700000000000000000016;
-		};
 		F10000000000000000000001 = {
 			isa = PBXBuildFile;
 			fileRef = F10000000000000000000002;
@@ -122,12 +118,6 @@
 			path = UntitledDictationInputMethod.app;
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
-		D1C700000000000000000016 /* Waveform.tiff */ = {
-			isa = PBXFileReference;
-			lastKnownFileType = image.tiff;
-			path = Plugins/doubao-speech-input/IME/Resources/Waveform.tiff;
-			sourceTree = SOURCE_ROOT;
-		};
 		F10000000000000000000002 /* AppIcon.icns */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = image.icns;
@@ -197,7 +187,6 @@
 			isa = PBXGroup;
 			children = (
 				D1C700000000000000000012,
-				D1C700000000000000000016,
 			);
 			name = UntitledDictationInputMethod;
 			path = Plugins/doubao-speech-input/IME/Application;
@@ -286,7 +275,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D1C700000000000000000036,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

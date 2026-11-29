@@ -166,7 +166,7 @@ enum CapturePluginActions {
         .captureAndCopy: .init(title: "截图并复制", symbol: "doc.on.clipboard"),
         .captureLastRegion: .init(title: "重复上次截图区域", symbol: "viewfinder.rectangular"),
         .restorePin: .init(title: "恢复上次关闭的贴图", symbol: "pin.circle"),
-        .closePins: .init(title: "关闭所有贴图", symbol: "xmark.rectangle.on.rectangle"),
+        .closePins: .init(title: "关闭所有贴图", symbol: "xmark.square"),
         .hideOtherPins: .init(title: "隐藏或显示其他贴图", symbol: "eye.slash"),
         .togglePinClickThrough: .init(title: "切换贴图鼠标穿透", symbol: "cursorarrow.rays"),
         .cyclePinGroup: .init(title: "切换贴图组", symbol: "square.stack.3d.up"),

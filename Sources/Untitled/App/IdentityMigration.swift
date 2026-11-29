@@ -35,7 +35,7 @@ package enum IdentityMigration {
         return PluginManifest(schemaVersion: value.schemaVersion, id: id, name: value.name, version: value.version,
                               summary: value.summary, author: value.author, repository: value.repository,
                               minimumHostVersion: value.minimumHostVersion, actions: value.actions,
-                              templates: value.templates, ui: value.ui, permissions: value.permissions, icon: value.icon, storefront: value.storefront,
+                              templates: value.templates, ui: value.ui, permissions: value.permissions, icon: value.icon,
                               shortcutInputs: value.shortcutInputs, styles: value.styles)
     }
 
@@ -43,7 +43,7 @@ package enum IdentityMigration {
     static func catalogEntry(_ value: CatalogEntry) -> CatalogEntry {
         guard let id = pluginIDs[value.id], isPublishedSource(value.downloadURL) else { return value }
         return CatalogEntry(id: id, name: value.name, version: value.version, summary: value.summary,
-                            author: value.author, downloadURL: value.downloadURL, sha256: value.sha256, icon: value.icon, storefront: value.storefront)
+                            author: value.author, downloadURL: value.downloadURL, sha256: value.sha256, icon: value.icon)
     }
 
     @MainActor package static func prepare() throws {

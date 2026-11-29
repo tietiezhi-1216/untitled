@@ -85,6 +85,7 @@ struct PluginStoreView: View {
 
     private var marketplace: some View {
         let visible = items
+        let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Text(title)
@@ -122,20 +123,20 @@ struct PluginStoreView: View {
                 }.padding(.horizontal, PanelLayout.contentInset).padding(.bottom, 16)
             }
 
-            PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
-                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 18), GridItem(.flexible(minimum: 250), spacing: 18)],
-                          alignment: .leading, spacing: 20) {
+            PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset + scrollerWidth) {
+                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 18), GridItem(.flexible(minimum: 250))],
+                          alignment: .leading, spacing: 12) {
                     ForEach(visible) { item in
                         PluginStoreCard(item: item, openPlugin: openPlugin) { navigation.selectedID = item.id }
                     }
                 }
-                .padding(.bottom, 36)
+                .padding(.bottom, 20)
             }
             .panelRegion("store.gallery").frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 if store.isRefreshing && store.catalog.isEmpty {
                     ProgressView("正在加载插件…")
-                } else if items.isEmpty {
+                } else if visible.isEmpty {
                     ContentUnavailableView(
                         navigation.search.isEmpty ? "暂无插件" : "没有找到插件", systemImage: "magnifyingglass",
                         description: Text(navigation.search.isEmpty ? "可从筛选菜单导入 ZIP。" : "试试其他关键词。")
@@ -160,7 +161,6 @@ struct PluginStoreView: View {
 
 private struct PluginStoreCard: View {
     @EnvironmentObject private var store: PluginStore
-    @Environment(\.colorScheme) private var scheme
     @ViewState private var isAcquiring = false
     let item: PluginStoreItem
     let openPlugin: (String) -> Void
@@ -169,58 +169,58 @@ private struct PluginStoreCard: View {
     private var actionTitle: String { item.hasUpdate ? "更新" : (item.plugin == nil ? "获取" : "打开") }
 
     var body: some View {
-        VStack(spacing: 12) {
-            header.frame(height: 54)
-            Button(action: select) { PluginPromotionView(presentation: item.presentation) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(item.presentation.name)，查看说明")
-                .panelRegion("store.card.\(item.id).preview")
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-        .panelRegion("store.card.\(item.id)")
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Button(action: select) {
-                HStack(spacing: 12) {
-                    PluginIconView(icon: item.presentation.icon, size: 50)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.presentation.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
-                        Text(item.author).font(.system(size: 10)).foregroundStyle(.tertiary)
+                HStack(alignment: .top, spacing: 12) {
+                    PluginIconView(icon: item.presentation.icon, size: 42)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.presentation.name).font(.headline).lineLimit(1)
+                        Text(item.presentation.summary)
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                            .panelRegion("store.card.\(item.id).summary")
+                        Text(item.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("\(item.presentation.name)，查看详情")
+            .buttonStyle(.plain)
+            .accessibilityHint("查看插件详情")
             .panelRegion("store.card.\(item.id).identity")
+
             VStack(spacing: 5) {
                 Button {
                     if let entry = item.entry, item.plugin == nil || item.hasUpdate {
                         isAcquiring = true
-                        Task { await store.install(entry); isAcquiring = false }
-                    } else { openPlugin(item.id) }
+                        Task {
+                            await store.install(entry)
+                            isAcquiring = false
+                        }
+                    } else {
+                        openPlugin(item.id)
+                    }
                 } label: {
                     Group {
                         if isAcquiring { ProgressView().controlSize(.small) }
-                        else { Text(actionTitle).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor) }
+                        else { Text(actionTitle).font(.callout.weight(.semibold)).foregroundStyle(Color.accentColor) }
                     }
-                    .frame(width: 66, height: 27)
-                    .background(scheme == .dark ? Color.white.opacity(0.94) : Color.primary.opacity(0.065), in: Capsule())
+                    .frame(width: 58, height: 28)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).disabled(store.isInstalling)
                 .accessibilityLabel("\(actionTitle)\(item.presentation.name)")
                 .panelRegion("store.card.\(item.id).action")
-                Text(item.plugin == nil ? "适用于 Mac" : (item.plugin?.isEnabled == false ? "已停用" : "已安装"))
-                    .font(.system(size: 9)).foregroundStyle(.tertiary)
+                if let plugin = item.plugin {
+                    Text(plugin.isEnabled ? "已安装" : "已停用")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
+            .fixedSize()
         }
-        .panelRegion("store.card.\(item.id).header")
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .panelRegion("store.card.\(item.id)")
     }
 }

@@ -230,9 +230,9 @@ package struct PluginSlotItemView: View {
                 ForEach(item.items ?? []) { PluginSlotItemView(item: $0, context: context, menuItem: true) }
             } label: {
                 if headerAction {
-                    Image(systemName: item.symbol ?? "list.bullet")
+                    Image(systemName: availablePluginSymbol(item.symbol) ?? "list.bullet")
                 } else {
-                    PluginItemLabel(title: item.title ?? "", symbol: item.symbol)
+                    PluginItemLabel(title: item.title ?? "", symbol: availablePluginSymbol(item.symbol))
                 }
             }
             if menuItem { return AnyView(menu) }
@@ -334,10 +334,12 @@ private struct PluginSlotButton: View {
                 }
             }
         } label: {
+            let symbol = availablePluginSymbol(item.symbol) ?? availablePluginSymbol(state?.symbol)
+            let fallback = item.panel == nil ? "bolt" : "slider.horizontal.3"
             if headerAction {
-                Image(systemName: item.symbol ?? state?.symbol ?? (item.panel == nil ? "bolt" : "slider.horizontal.3"))
+                Image(systemName: symbol ?? fallback)
             } else {
-                PluginItemLabel(title: title, symbol: item.symbol ?? state?.symbol)
+                PluginItemLabel(title: title, symbol: symbol ?? (title.isEmpty ? fallback : nil))
             }
         }
     }
