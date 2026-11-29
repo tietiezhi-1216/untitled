@@ -38,10 +38,6 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>tsInputMethodIconFileKey</key>
-    <string>Waveform.tiff</string>
-    <key>TISIconIsTemplate</key>
-    <true/>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hans</string>

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native, selectable Markdown. No HTML, scripts or remote images execute when a README opens.
+/// Native, selectable Markdown rendered as text and links.
 struct PluginReadmeView: View {
     let blocks: [PluginReadmeBlock]
     let repository: URL
@@ -66,10 +66,22 @@ struct PluginReadmeView: View {
     }
 
     private func inline(_ text: String) -> Text {
-        let attributed = (try? AttributedString(markdown: text,
+        Text(Self.inlineText(text, baseURL: readmeURL))
+    }
+
+    nonisolated static func inlineText(_ text: String, baseURL: URL) -> AttributedString {
+        var attributed = (try? AttributedString(markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
-            baseURL: readmeURL)) ?? AttributedString(text)
-        return Text(attributed)
+            baseURL: baseURL)) ?? AttributedString(text)
+        attributed.imageURL = nil
+        guard attributed.runs.contains(where: { $0.inlinePresentationIntent?.contains(.inlineHTML) == true }) else {
+            return attributed
+        }
+        var visibleText = AttributedString()
+        for run in attributed.runs where run.inlinePresentationIntent?.contains(.inlineHTML) != true {
+            visibleText += AttributedString(attributed[run.range])
+        }
+        return visibleText
     }
 }
 

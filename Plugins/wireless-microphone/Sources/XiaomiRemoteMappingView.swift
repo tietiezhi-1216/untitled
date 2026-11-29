@@ -2,83 +2,36 @@ import SwiftUI
 import UntitledHost
 import UntitledPluginSDK
 
-struct XiaomiRemoteDiagram: View {
+struct XiaomiRemoteKeyPicker: View {
     @Binding var selection: XiaomiRemoteButton
     let pressed: Set<XiaomiRemoteButton>
     let isTalking: Bool
 
     var body: some View {
-        VStack(spacing: 13) {
-            HStack(spacing: 41) {
-                key(.power, size: 37, tint: .red)
-                key(.voice, size: 37, tint: .cyan)
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
+            ForEach(XiaomiRemoteButton.allCases) { button in
+                key(button)
             }
-
-            ZStack {
-                Circle()
-                    .fill(.white.opacity(0.055))
-                    .overlay { Circle().strokeBorder(.white.opacity(0.13)) }
-                key(.up, size: 30).offset(y: -37)
-                key(.left, size: 30).offset(x: -37)
-                key(.confirm, size: 38)
-                key(.right, size: 30).offset(x: 37)
-                key(.down, size: 30).offset(y: 37)
-            }
-            .frame(width: 111, height: 111)
-
-            VStack(spacing: 8) {
-                pair(.back, .volumeUp)
-                pair(.home, .volumeDown)
-                pair(.menu, .tv)
-            }
-        }
-        .padding(.horizontal, 17)
-        .padding(.top, 18)
-        .padding(.bottom, 32)
-        .background {
-            RoundedRectangle(cornerRadius: 31)
-                .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.095)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay { RoundedRectangle(cornerRadius: 31).strokeBorder(.white.opacity(0.16)) }
-                .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("小米遥控器按键布局")
+        .accessibilityLabel("小米遥控器按键")
     }
 
-    private func pair(_ left: XiaomiRemoteButton, _ right: XiaomiRemoteButton) -> some View {
-        HStack(spacing: 22) {
-            key(left, size: 35)
-            key(right, size: 35)
-        }
-    }
-
-    private func key(_ button: XiaomiRemoteButton, size: CGFloat, tint: Color = .white) -> some View {
+    private func key(_ button: XiaomiRemoteButton) -> some View {
         let active = pressed.contains(button) || (button == .voice && isTalking)
         let selected = selection == button
         return Button {
             selection = button
         } label: {
-            Group {
-                if button == .confirm {
-                    Text("OK").font(.system(size: 10, weight: .semibold, design: .rounded))
-                } else {
-                    Image(systemName: button.symbol).font(.system(size: 13, weight: .semibold))
-                }
-            }
-            .foregroundStyle(active || selected ? .white : tint)
-            .frame(width: size, height: size)
-            .background {
-                Circle()
-                    .fill(active ? Color.teal : selected ? Color.accentColor : .black.opacity(0.24))
-                    .overlay { Circle().strokeBorder(.white.opacity(active || selected ? 0.55 : 0.16)) }
-            }
-            .contentShape(Circle())
+            Label(button.title, systemImage: button.symbol)
+                .fontWeight(selected ? .semibold : .regular)
+                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .tint(active ? .teal : selected ? .accentColor : nil)
         .accessibilityLabel(button.title + "键")
+        .accessibilityValue(active ? "已按下" : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(button.title + "键")
     }
 }
 

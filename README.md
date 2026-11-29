@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="Resources/Brand/ReadmeIcon.svg" width="112" height="112" alt="Untitled 黑白裂变图标">
-</p>
-
 <h1 align="center">Untitled</h1>
 
 <p align="center">
@@ -10,9 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="#开始使用"><img src="https://img.shields.io/badge/macOS-14%2B-24292f?labelColor=57606a" alt="macOS 14 及以上"></a>
-  <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Swift-6-24292f?labelColor=57606a" alt="Swift 6"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-24292f?labelColor=57606a" alt="MIT License"></a>
+  macOS 14+ · Swift 6 · <a href="LICENSE">MIT</a>
 </p>
 
 <p align="center">

@@ -11,65 +11,59 @@ import UntitledPluginSDK
 
 @Suite(.serialized)
 struct PluginMarketplaceTests {
-    private static let galleryReferenceIDs: Set<String> = [
+    private static let bundledIDs: Set<String> = [
         "com.untitled.doubao-speech-input", "com.untitled.global-shortcuts",
-        "com.untitled.peripheral-sharing", "com.untitled.screenshot",
+        "com.untitled.peripheral-sharing", "com.untitled.screenshot", "com.untitled.wireless-microphone",
     ]
 
-    @Test func storefrontRejectsInvalidAssetsAndRequiresCompatibleHost() throws {
-        let source = try #require(PluginPresentationIndex.bundled.plugins.first?.storefront)
-        var plugin = manifest(id: "dev.test.storefront", name: "Storefront")
-        plugin.storefront = source
-        #expect(throws: PluginError.self) { try plugin.validate() }
-        var compatible = manifest(id: plugin.id, name: plugin.name, minimumHostVersion: HostInfo.version)
-        compatible.storefront = source
-        try compatible.validate()
-        let decoded = try JSONDecoder().decode(PluginManifest.self, from: JSONEncoder().encode(compatible))
-        #expect(decoded.storefront == source)
-        var oversized = source
-        oversized.jpeg = Data(repeating: 0, count: 96 * 1024 + 1)
-        #expect(throws: PluginError.self) { try oversized.validate() }
-        var invalid = source
-        invalid.jpeg = Data([255, 216, 255, 0, 0])
-        #expect(throws: PluginError.self) { try invalid.validate() }
+    @Test func legacyArtworkIsIgnoredInPackagesAndCatalogs() throws {
+        var plugin = manifest(id: "dev.test.legacy-artwork", name: "Legacy")
+        let icon = PluginIcon(symbol: "mic", tint: "#112233")
+        plugin.icon = icon
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manifestData = try addLegacyArtwork(to: plugin)
+        try manifestData.write(to: directory.appendingPathComponent("manifest.json"))
+        let archive = try zip(directory, files: ["manifest.json"])
+        let decoded = try PluginArchive.readContents(archive).manifest
+        try decoded.validate()
+        #expect(decoded == plugin)
+
+        let entry = CatalogEntry(id: plugin.id, name: plugin.name, version: plugin.version, summary: plugin.summary,
+                                 author: plugin.author, downloadURL: URL(string: "https://github.com/alice/plugin/releases/download/v1.0.0/plugin.zip")!,
+                                 sha256: String(repeating: "a", count: 64), icon: icon)
+        let catalogEntry = try JSONDecoder().decode(CatalogEntry.self, from: addLegacyArtwork(to: entry))
+        try catalogEntry.validate()
+        #expect(catalogEntry.icon == icon)
+        #expect(catalogEntry.version == entry.version)
+        #expect(catalogEntry.sha256 == entry.sha256)
+        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(catalogEntry)) as? [String: Any])
+        #expect(encoded["storefront"] == nil)
+        #expect((encoded["icon"] as? [String: String])?["png"] == nil)
     }
 
-    @Test @MainActor func artworkCacheRespectsBudgetAndCancellation() async throws {
-        let jpeg = try #require(PluginPresentationIndex.bundled.plugins.first?.storefront?.jpeg)
-        for index in 0..<24 {
-            var variant = jpeg
-            variant.append(contentsOf: "cache-variant-\(index)".utf8)
-            let image = await PluginArtworkCache.image(variant)
-            #expect(image != nil)
-            #expect(PluginArtworkCache.cachedByteCount <= 12 * 1024 * 1024)
-            #expect(PluginArtworkCache.cachedImageCount <= 16)
-        }
-        let cancelled = Task { await PluginArtworkCache.image(jpeg) }
-        cancelled.cancel()
-        #expect(await cancelled.value == nil)
+    private func addLegacyArtwork(to value: some Encodable) throws -> Data {
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        json["icon"] = ["symbol": "mic", "tint": "#112233", "png": "old bundled image"]
+        json["storefront"] = ["jpeg": "old promotion"]
+        return try JSONSerialization.data(withJSONObject: json)
     }
 
-    @Test func artworkBoundsAndBundledPresentations() throws {
+    @Test func bundledPluginIconsUseSystemSymbols() throws {
         let bundled = PluginPresentationIndex.bundled
-        #expect(Set(bundled.plugins.map(\.id)).isSuperset(of: Self.galleryReferenceIDs))
+        #expect(Set(bundled.plugins.map(\.id)).isSuperset(of: Self.bundledIDs))
         for item in bundled.plugins {
             let icon = try #require(item.icon)
             try icon.validate()
-            try item.storefront?.validate()
-            if Self.galleryReferenceIDs.contains(item.id) {
-                #expect(icon.png != nil)
-                #expect(item.storefront?.jpeg != nil)
-            }
+            #expect(availablePluginSymbol(icon.symbol) == icon.symbol)
             #expect(bundled.appearance(id: item.id, repository: item.repository, version: "0.1.0")?.name == item.name)
             #expect(bundled.appearance(id: item.id, repository: item.repository, version: "99.0.0") == nil)
             #expect(bundled.appearance(id: item.id, repository: URL(string: "https://github.com/alice/fork")!, version: "0.1.0") == nil)
         }
-        for icon in [PluginIcon(symbol: "", tint: "#112233"), PluginIcon(symbol: "mic", tint: "red"),
-                     PluginIcon(symbol: "mic", tint: "#112233", png: Data("invalid".utf8)),
-                     PluginIcon(symbol: "mic", tint: "#112233", png: Data(repeating: 0, count: 65_537))] {
+        #expect(availablePluginSymbol("dev.test.unavailable.symbol") == nil)
+        for icon in [PluginIcon(symbol: "", tint: "#112233"), PluginIcon(symbol: "mic", tint: "red")] {
             #expect(throws: PluginError.self) { try icon.validate() }
         }
-        try PluginIcon(symbol: "mic", tint: "#112233").validate()
     }
 
     @Test @MainActor func documentationPersistsWithoutResettingConfiguration() async throws {
@@ -130,20 +124,29 @@ struct PluginMarketplaceTests {
         #expect(PluginReadmeBlock.parse(longTable).first?.text.contains("value") == true)
     }
 
-    @Test @MainActor func marketplaceGalleryMatchesReferenceAndFiltersLocally() async throws {
+    @Test func readmeDisplaysTextAndLinksWithoutImageAttributes() throws {
+        let base = try #require(URL(string: "https://github.com/alice/plugin/blob/main/README.md"))
+        let markdown = #"<img src="badge.svg">![截图说明](demo.png) 与 [设置](settings.md)"#
+        let text = PluginReadmeView.inlineText(markdown, baseURL: base)
+        #expect(String(text.characters) == "截图说明 与 设置")
+        #expect(text.runs.allSatisfy { $0.imageURL == nil })
+        #expect(text.runs.compactMap(\.link).map(\.absoluteString) == ["https://github.com/alice/plugin/blob/main/settings.md"])
+    }
+
+    @Test @MainActor func marketplaceShowsTextCardsAndFiltersLocally() async throws {
         let application = NSApplication.shared
         let previousAppearance = application.appearance
         defer { application.appearance = previousAppearance }
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let presentations = PluginPresentationIndex.bundled.plugins.filter { Self.galleryReferenceIDs.contains($0.id) }
-        #expect(presentations.count == 4)
+        let presentations = PluginPresentationIndex.bundled.plugins.filter { Self.bundledIDs.contains($0.id) }
+        #expect(presentations.count == 5)
         let catalog = presentations.enumerated().map { index, appearance in
             CatalogEntry(id: "dev.test.card-\(index)", name: appearance.name, version: "1.0.0",
                          summary: "简洁的功能说明。",
                          author: index == 0 ? String(repeating: "Long author ", count: 30) : "tietiezhi-1216",
                          downloadURL: URL(string: "https://github.com/alice/plugin/releases/download/v1.0.0/plugin.zip")!,
-                         sha256: String(repeating: "a", count: 64), icon: appearance.icon, storefront: appearance.storefront)
+                         sha256: String(repeating: "a", count: 64), icon: appearance.icon)
         }
         let store = PluginStore(directory: directory, initialCatalog: catalog)
         for entry in catalog {
@@ -174,17 +177,16 @@ struct PluginMarketplaceTests {
                 #expect(title.minY < filter.maxY && filter.minY < title.maxY)
                 let cards = try store.installed.map { plugin in
                     let card = try #require(observation.frames["store.card.\(plugin.id)"])
-                    let header = try #require(observation.frames["store.card.\(plugin.id).header"])
                     let identity = try #require(observation.frames["store.card.\(plugin.id).identity"])
                     let action = try #require(observation.frames["store.card.\(plugin.id).action"])
-                    let preview = try #require(observation.frames["store.card.\(plugin.id).preview"])
+                    let summary = try #require(observation.frames["store.card.\(plugin.id).summary"])
                     #expect(identity.maxX < action.minX)
-                    #expect(header.maxY < preview.minY)
-                    #expect(abs(preview.width / preview.height - 1.6) < 0.02)
-                    #expect(card.insetBy(dx: -1, dy: -1).contains(header))
+                    #expect(identity.insetBy(dx: -1, dy: -1).contains(summary))
+                    #expect(card.height < 120)
+                    #expect(observation.frames["store.card.\(plugin.id).preview"] == nil)
                     return card
                 }.sorted { $0.minY < $1.minY }
-                #expect(cards.count == 4)
+                #expect(cards.count == 5)
                 #expect(cards.allSatisfy { $0.minY >= controls.maxY && $0.minX >= 27 && $0.maxX <= width - 27 })
                 let firstRow = cards.filter { abs($0.minY - (cards.first?.minY ?? 0)) < 1 }
                 #expect(firstRow.count == 2)
@@ -195,15 +197,12 @@ struct PluginMarketplaceTests {
                 #expect(abs(host.bounds.maxX - indicatorFrame.maxX - 8) < 1)
                 #expect(indicatorFrame.minX - lastCardEdge >= 7)
                 #expect(scroll.scrollerStyle == .legacy && !scroll.autohidesScrollers)
-                if appearance == .darkAqua && width == 815 {
-                    try await Task.sleep(for: .milliseconds(1250))
-                }
-                #expect(indicator.isEnabled && !indicator.isHiddenOrHasHiddenAncestor && indicator.alphaValue == 1)
+                #expect(!indicator.isEnabled)
                 try snapshot(host, filename: "store-\(appearance.rawValue)-\(Int(width)).png")
                 navigation.search = "语音输入"
                 await settle(host, window: window)
-                let matches = observation.frames.keys.filter { $0.hasPrefix("store.card.") && !$0.hasSuffix(".header") && !$0.hasSuffix(".identity") && !$0.hasSuffix(".action") && !$0.hasSuffix(".preview") }
-                #expect(matches.count == 1)
+                let matches = catalog.filter { observation.frames["store.card.\($0.id)"] != nil }
+                #expect(matches.map(\.name) == ["语音输入"])
                 #expect(!indicator.isEnabled)
                 if appearance == .darkAqua && width == 815 {
                     navigation.search = "效率工具"

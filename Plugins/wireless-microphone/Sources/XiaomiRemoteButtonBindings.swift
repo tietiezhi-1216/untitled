@@ -30,7 +30,7 @@ enum XiaomiRemoteButton: String, CaseIterable, Identifiable {
         case .voice: "mic.fill"
         case .up: "chevron.up"
         case .left: "chevron.left"
-        case .confirm: "circle"
+        case .confirm: "checkmark"
         case .right: "chevron.right"
         case .down: "chevron.down"
         case .home: "house"

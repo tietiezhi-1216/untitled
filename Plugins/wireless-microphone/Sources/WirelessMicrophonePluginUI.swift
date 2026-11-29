@@ -138,25 +138,20 @@ private struct WirelessMicrophoneView: View {
     private var remoteWorkspace: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 16) {
-                remoteDiagram.frame(width: 192)
+                remoteKeys.frame(width: 216)
                 remoteSettings.frame(minWidth: 310, maxWidth: .infinity)
             }
             VStack(alignment: .leading, spacing: 16) {
-                remoteDiagram
+                remoteKeys
                 remoteSettings
             }
         }
     }
 
-    private var remoteDiagram: some View {
-        GroupBox("遥控器布局") {
-            VStack(spacing: 12) {
-                XiaomiRemoteDiagram(selection: $selectedButton, pressed: controls.pressed, isTalking: controller.isTalking)
-                Text("点选一个按键进行配置")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+    private var remoteKeys: some View {
+        GroupBox("遥控器按键") {
+            XiaomiRemoteKeyPicker(selection: $selectedButton, pressed: controls.pressed, isTalking: controller.isTalking)
+                .padding(.vertical, 6)
         }
     }
 

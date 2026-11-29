@@ -22,7 +22,7 @@
 | `permissions` | 0.5.0+ 插件显式声明所需权限；无需权限时为 `[]` |
 | `ui` | 界面协议：`version: 1`、可选 SF Symbol `icon`、`slots` 和 `panels` |
 | `styles` | 0.13.51+ 可选的版本化样式数据；仅能使用该插件已声明动作对应的注册样式，例如 [`doubao.hud`](doubao-speech-input/README.md#独立更新浮条样式) |
-| `icon` | 0.11.0+ 商店、侧栏和页头共用的图标：`symbol`、`tint` 与可选内嵌 PNG |
+| `icon` | 0.11.0+ 商店、侧栏和页头共用的 Apple SF Symbol，包含 `symbol` 和 `tint` |
 
 支持动作：`openApplication`、`openURL`、`runShortcut`、`showMainWindow`、`captureRegion`、`captureWindow`、`captureScreen`、`captureScrolling`、`captureRecording`、`pinSelection`、`togglePins`、`captureHistory`。安装、注册界面或加载清单不会执行这些动作；显式声明的默认操作会在安装时注册快捷键。
 
@@ -36,34 +36,23 @@
 
 0.13.38 / 语音输入 1.2.9 起，无需预先聚焦输入框即可开始。实时草稿只更新非激活气泡；收到定稿后才定位此刻的可编辑输入框并尝试插入一次，没有安全目标或未获写入确认则复制完整定稿。取消或没有定稿不动剪贴板，不安装 / 切换输入法。未改选的设备、命令绑定和历史不迁移；默认在本机保留最近 100 条定稿，可调上限或清空。
 
-## 商店展示、图标与文档（0.12.0+）
+## 商店展示、图标与文档
 
-商店采用 App Store 风格：左侧提供搜索、插件商店和「我的插件」快捷入口，不另设已安装页，右侧为两列图文卡片。每张卡片上方显示图标、名称、作者和「获取 / 打开 / 更新」按钮，下方展示宣传图。点击图标、名称或宣传图打开 README 与信息详情；没有评分与下载量来源时不显示虚构数值。筛选菜单提供排序、仅未安装、刷新与 ZIP 导入，安装和打开不自动采集或申请系统权限。
+商店展示两列紧凑卡片，每张包含系统图标、名称、文字简介、作者与「获取 / 打开 / 更新」按钮。点击卡片的名称或简介可以阅读 README 或查看信息。侧栏提供搜索和「我的插件」，筛选菜单提供排序、仅未安装、刷新与 ZIP 导入。
 
-名称直接表达用途，完整能力、权限、兼容限制和使用步骤写入 README。内置名称为「快捷键」「语音输入」「截图」「键鼠共享」「无线麦」；插件 ID、操作 ID 与用户配置保持稳定。
+名称直接表达用途。`summary` 用一到两句说明插件能做什么。完整用途、步骤、权限、兼容限制、网络与数据行为写入 UTF-8 Markdown README，大小上限 128 KiB。商店和 README 使用文字，去掉宣传图、装饰插画和图片徽章。
 
 ```json
-"icon": {"symbol": "waveform", "tint": "#D77A36", "png": "<base64 PNG>"},
-"storefront": {
-  "category": "语音与文本",
-  "categorySymbol": "waveform",
-  "headline": "说出来，\n就成文字",
-  "caption": "快捷键实时听写；识别历史可复制",
-  "jpeg": "<base64 JPEG>"
-}
+"icon": {"symbol": "waveform", "tint": "#D77A36"}
 ```
 
-`icon` 的 `symbol` 为 1–80 字的 SF Symbol 名称，`tint` 为 `#RRGGBB`；`png` 可省略以使用运行时符号回退。图标图片必须为 32–256 像素的正方形静态 PNG，文件不超过 64 KiB；清单整体不超过 256 KiB。`ui.icon` 继续作为旧版符号回退。
+`symbol` 为 1–80 字的 Apple SF Symbols 名称，`tint` 为 `#RRGGBB`。在 SwiftUI 使用 `Image(systemName:)` 或 `Label(_:systemImage:)`，在 AppKit 使用 `NSImage(systemSymbolName:accessibilityDescription:)`。为 macOS 14 选择可用的符号。较新符号需要提供系统符号回退，例如插件通用图标 `puzzlepiece.extension`。`ui.icon` 是旧包的可选符号。更多图标规则见 [Apple SF Symbols 指南](https://developer.apple.com/design/human-interface-guidelines/sf-symbols)。
 
-`storefront` 为可选展示声明，需要最低宿主 0.12.0。`category`（1–24 字）和 `categorySymbol`（SF Symbol）保留用于兼容现有清单；商店不按分类展示或搜索。`headline` 为 1–60 字，`caption` 最多 120 字，由原生界面绘制。可选 `jpeg` 为内嵌的静态横向 JPEG，最大 96 KiB，宽 400–1200、高 256–800 像素、总像素不超过 960,000。目录可携带同样的 `icon` 与 `storefront`；整个目录下载上限为 2 MiB。未声明宣传图时用图标和中性底色回退，不进行远程图片请求。
+新版清单只声明系统符号。Untitled 0.13.64 起会忽略旧包和旧目录中的 `icon.png` 和整个 `storefront` 字段，安装和升级继续按原插件 ID 与版本处理。ZIP 根目录包含 `manifest.json`、`README.md`、`LICENSE`，清单整体上限 256 KiB，目录下载上限 2 MiB。
 
-当前四个内置插件的图片全部使用 Codex 内置图像工具生成，原图、实际提示词和缩略流程见 [StoreArtwork](../Resources/StoreArtwork/README.md)。更新图片时先生成并保存选中原图，再制作缩略资源；不以代码绘制图片替代生成图片。运行 `python3 scripts/prepare-plugin-resources.py --embed-artwork` 将 `Icon.png`、`Preview.jpg` 内嵌到清单，再运行 `--check` 检查同步。ZIP 根目录仍只包含 `manifest.json`、`README.md`、`LICENSE`。独立插件使用同样声明，无需中央仓库或特定插件 ID。
+原生阅读器显示标题、段落、列表、代码块、表格和链接，超大表格以等宽文本显示，旧 Markdown 图片只显示替代文字。安装时原子保存包内 README，可离线阅读。未安装或旧配置缺少说明时，宿主从对应目录包下载、校验并补读。独立插件可使用完整 HTTPS 链接。
 
-README 使用 UTF-8 Markdown，最大 128 KiB，包含用途、步骤、权限、网络与数据、兼容边界和许可证。原生阅读器支持标题、段落、列表、代码块、表格和链接；超大表格以等宽文本完整显示。它不执行 HTML、脚本或自动加载远程图片。安装时原子保存该包的 README，可离线阅读；未安装或旧配置缺少说明时，从相应目录包下载、校验并补读。独立插件建议使用完整 HTTPS 链接。
-
-`Sources/Untitled/Resources/BundledPlugins.json` 从清单生成，提供内置插件的名称、简介和图片兼容展示，不安装插件或改写版本、动作、授权、热键及启停状态。它只匹配相同 ID、源码仓库及不高于宿主声明版本的插件；实际 README 始终来自被查看的包。
-
-资源预算：图标缓存最多 64 项、成本预算 4 MiB；宣传图由独立 actor 串行解码，最长边 832 像素，显式 FIFO 缓存最多 16 项且总成本不超过 12 MiB。可见卡片按需读取，离开可视区域取消加载并清空页面图片；缓存以外同一时刻仅解码一张图。最多缓存 8 份 README、每份不超过 128 KiB。高分辨率生成原图不进入应用包，不创建空闲轮询或图片动画时钟。缓存边界与取消检查不等同于整应用的总内存或长期 GPU 验收，实测及未测范围见开发说明。
+`Sources/Untitled/Resources/BundledPlugins.json` 从清单生成，提供内置插件的名称、简介和符号。它只匹配相同 ID、源码仓库及不高于宿主声明版本的插件。实际 README 来自正在查看的版本，对应包的版本、动作和用户配置由插件存储管理。文档缓存最多 8 份 README，每份上限 128 KiB。
 
 ## 通用槽位
 

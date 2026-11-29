@@ -1,6 +1,6 @@
 # 语音输入
 
-v1.2.17，macOS 14+、Untitled **0.13.51+** 的原生语音听写插件。Swift 自行实现豆包网页游客初始化、VoiceGenie WebSocket 与 protobuf 消息，不运行 Python 桥接器、不注入微信或豆包客户端。
+v1.2.18，macOS 14+、Untitled **0.13.51+** 的原生语音听写插件。Swift 自行实现豆包网页游客初始化、VoiceGenie WebSocket 与 protobuf 消息，不运行 Python 桥接器、不注入微信或豆包客户端。
 
 ## 使用
 
