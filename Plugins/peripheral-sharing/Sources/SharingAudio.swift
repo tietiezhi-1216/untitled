@@ -42,7 +42,9 @@ enum SharingAudioDevices {
     }
     static func hardwareInputs() -> [SharingAudioDevice] {
         all().filter { device in
-            guard number(device.objectID, kAudioDevicePropertyTransportType) != kAudioDeviceTransportTypeVirtual,
+            let name = device.name.lowercased()
+            guard device.id != inputUID, device.id != feedUID, !name.contains("miremotev"), name != "sayall",
+                  number(device.objectID, kAudioDevicePropertyTransportType) != kAudioDeviceTransportTypeVirtual,
                   number(device.objectID, kAudioDevicePropertyTransportType) != kAudioDeviceTransportTypeAggregate else { return false }
             var address = address(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput), size: UInt32 = 0
             return AudioObjectGetPropertyDataSize(device.objectID, &address, 0, nil, &size) == noErr && size > 0
@@ -220,6 +222,7 @@ private final class SharingMicrophoneQueueContext: @unchecked Sendable {
     private var generation = 0
     private let format: AVAudioFormat
     private let queueLimit: Int
+    private var routeUID = SharingAudioDevices.feedUID
     var isRunning: Bool { engine?.isRunning == true }
     var hasQueuedAudio: Bool { queuedFrames > 0 }
 
@@ -228,13 +231,14 @@ private final class SharingMicrophoneQueueContext: @unchecked Sendable {
         queueLimit = Int(sampleRate / 5)
     }
     var isRoutingToFeed: Bool {
-        guard let engine, let unit = engine.outputNode.audioUnit, let feed = SharingAudioDevices.device(SharingAudioDevices.feedUID) else { return false }
+        guard let engine, let unit = engine.outputNode.audioUnit, let feed = SharingAudioDevices.device(routeUID) else { return false }
         var id: AudioDeviceID = 0, size = UInt32(MemoryLayout<AudioDeviceID>.size)
         return AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, &size) == noErr && id == feed.objectID
     }
-    func start() throws {
+    func start(outputUID: String = SharingAudioDevices.feedUID) throws {
         stop()
-        guard let feed = SharingAudioDevices.device(SharingAudioDevices.feedUID) else {
+        routeUID = outputUID
+        guard let feed = SharingAudioDevices.device(outputUID) else {
             throw PluginError.invalid("请先安装 \(SharingAudioDevices.defaultInputName) 虚拟驱动，再在目标应用中选择该输入。")
         }
         let engine = AVAudioEngine()

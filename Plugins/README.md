@@ -48,7 +48,7 @@
 
 `symbol` 为 1–80 字的 Apple SF Symbols 名称，`tint` 为 `#RRGGBB`。在 SwiftUI 使用 `Image(systemName:)` 或 `Label(_:systemImage:)`，在 AppKit 使用 `NSImage(systemSymbolName:accessibilityDescription:)`。为 macOS 14 选择可用的符号。较新符号需要提供系统符号回退，例如插件通用图标 `puzzlepiece.extension`。`ui.icon` 是旧包的可选符号。更多图标规则见 [Apple SF Symbols 指南](https://developer.apple.com/design/human-interface-guidelines/sf-symbols)。
 
-新版清单只声明系统符号。Untitled 0.13.64 起会忽略旧包和旧目录中的 `icon.png` 和整个 `storefront` 字段，安装和升级继续按原插件 ID 与版本处理。ZIP 根目录包含 `manifest.json`、`README.md`、`LICENSE`，清单整体上限 256 KiB，目录下载上限 2 MiB。
+新版清单只声明系统符号。Untitled 0.14.2 起会忽略旧包和旧目录中的 `icon.png` 和整个 `storefront` 字段，安装和升级继续按原插件 ID 与版本处理。ZIP 根目录包含 `manifest.json`、`README.md`、`LICENSE`，清单整体上限 256 KiB，目录下载上限 2 MiB。
 
 原生阅读器显示标题、段落、列表、代码块、表格和链接，超大表格以等宽文本显示，旧 Markdown 图片只显示替代文字。安装时原子保存包内 README，可离线阅读。未安装或旧配置缺少说明时，宿主从对应目录包下载、校验并补读。独立插件可使用完整 HTTPS 链接。
 

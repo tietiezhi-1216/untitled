@@ -22,7 +22,7 @@ let package = Package(
         .target(name: "UntitledPluginSharing", dependencies: pluginInterface, path: "Plugins",
                 exclude: ["README.md", "catalog.json", "manifest-schema.json", "global-shortcuts", "screenshot", "doubao-speech-input",
                           "peripheral-sharing/README.md", "peripheral-sharing/manifest.json", "peripheral-sharing/Tools",
-                          "wireless-microphone/README.md", "wireless-microphone/manifest.json"],
+                          "wireless-microphone/README.md", "wireless-microphone/manifest.json", "wireless-microphone/Tools"],
                 sources: ["peripheral-sharing/Sources", "wireless-microphone/Sources"]),
         .target(name: "UntitledPluginSpeech", dependencies: pluginInterface, path: "Plugins/doubao-speech-input/Sources"),
         .target(name: "UntitledComposition", dependencies: pluginInterface + nativeModules, path: "Sources/Untitled/App",

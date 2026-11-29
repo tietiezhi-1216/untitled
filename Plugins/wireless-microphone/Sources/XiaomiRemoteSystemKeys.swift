@@ -6,7 +6,12 @@ import UntitledPluginSDK
 @MainActor protocol XiaomiRemoteKeyOutput {
     func perform(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton)
     func pressVoiceShortcut(_ shortcut: XiaomiVoiceShortcut) -> Bool
+    func holdKey(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) -> (() -> Void)?
     func releaseVoiceShortcut(_ shortcut: XiaomiVoiceShortcut)
+}
+
+extension XiaomiRemoteKeyOutput {
+    func holdKey(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) -> (() -> Void)? { nil }
 }
 
 @MainActor struct XiaomiRemoteSystemKeys: XiaomiRemoteKeyOutput {
@@ -22,7 +27,35 @@ import UntitledPluginSDK
         case .volumeDown: mediaKey(NX_KEYTYPE_SOUND_DOWN)
         case .mute: mediaKey(NX_KEYTYPE_MUTE)
         case .playPause: mediaKey(NX_KEYTYPE_PLAY)
+        case .preset: send((XiaomiKeyPreset.byID[binding.preset ?? "return"] ?? XiaomiKeyPreset.all[0]).hotKey)
+        case .pointer: XiaomiApplicationAccess.pointer(binding.pointer ?? .click, distance: binding.distance ?? 25)
+        case .scroll, .openApplication, .focus, .phrase, .sequence, .longRecording: break // Routed by the controls with the active app rule.
         }
+    }
+
+    func holdKey(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) -> (() -> Void)? {
+        let shortcut: HotKey?
+        switch binding.action {
+        case .shortcut: shortcut = binding.shortcut
+        case .preset: shortcut = XiaomiKeyPreset.byID[binding.preset ?? "return"]?.hotKey
+        case .standard:
+            let defaults: [XiaomiRemoteButton:String] = [.power:"escape",.up:"up",.down:"down",.left:"left",.right:"right",
+                                                         .confirm:"return",.home:"desktop",.back:"delete",.menu:"context",.tv:"switch"]
+            shortcut = defaults[button].flatMap { XiaomiKeyPreset.byID[$0]?.hotKey }
+        default: return nil
+        }
+        guard let shortcut, let code = shortcut.keyCode, !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(code)) else { return nil }
+        if shortcut.modifiers == 0, let modifier = Self.keyboardModifiers[Int(code)] {
+            guard let down = modifierEvent(modifier, pressed: true) else { return nil }
+            down.post(tap: .cghidEventTap)
+            return { modifierEvent(modifier, pressed: false)?.post(tap: .cghidEventTap) }
+        }
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: false) else { return nil }
+        down.flags = Self.flags(shortcut)
+        up.flags = down.flags
+        down.post(tap: .cghidEventTap)
+        return { up.post(tap: .cghidEventTap) }
     }
 
     func pressVoiceShortcut(_ shortcut: XiaomiVoiceShortcut) -> Bool {
@@ -58,11 +91,8 @@ import UntitledPluginSDK
 
     private func send(_ shortcut: HotKey) {
         guard let code = shortcut.keyCode else { return }
-        if shortcut.isStandaloneModifier {
-            let modifier = shortcut.isRightCommand
-                ? Self.modifier(for: .rightCommand)
-                : Modifier(keyCode: CGKeyCode(kVK_RightControl), aggregate: .maskControl,
-                           side: UInt64(NX_DEVICERCTLKEYMASK), otherSide: CGKeyCode(kVK_Control))
+        if shortcut.modifiers == 0, let spec = Self.keyboardModifiers[Int(code)] {
+            let modifier: Modifier? = spec
             guard let modifier, !CGEventSource.keyState(.hidSystemState, key: modifier.keyCode),
                   let down = modifierEvent(modifier, pressed: true),
                   let up = modifierEvent(modifier, pressed: false) else { return }
@@ -70,12 +100,16 @@ import UntitledPluginSDK
             up.post(tap: .cghidEventTap)
             return
         }
+        tap(Int(code), flags: Self.flags(shortcut))
+    }
+
+    private static func flags(_ shortcut: HotKey) -> CGEventFlags {
         var flags: CGEventFlags = []
         if shortcut.modifiers & UInt32(cmdKey) != 0 { flags.insert(.maskCommand) }
         if shortcut.modifiers & UInt32(optionKey) != 0 { flags.insert(.maskAlternate) }
         if shortcut.modifiers & UInt32(controlKey) != 0 { flags.insert(.maskControl) }
         if shortcut.modifiers & UInt32(shiftKey) != 0 { flags.insert(.maskShift) }
-        tap(Int(code), flags: flags)
+        return flags
     }
 
     private func tap(_ code: Int, flags: CGEventFlags = []) {
@@ -103,10 +137,22 @@ import UntitledPluginSDK
         var otherSide: CGKeyCode?
     }
 
+    private static let keyboardModifiers: [Int: Modifier] = [
+        kVK_Command: .init(keyCode: 55, aggregate: .maskCommand, side: UInt64(NX_DEVICELCMDKEYMASK), otherSide: 54),
+        kVK_RightCommand: .init(keyCode: 54, aggregate: .maskCommand, side: UInt64(NX_DEVICERCMDKEYMASK), otherSide: 55),
+        kVK_Option: .init(keyCode: 58, aggregate: .maskAlternate, side: UInt64(NX_DEVICELALTKEYMASK), otherSide: 61),
+        kVK_RightOption: .init(keyCode: 61, aggregate: .maskAlternate, side: UInt64(NX_DEVICERALTKEYMASK), otherSide: 58),
+        kVK_Control: .init(keyCode: 59, aggregate: .maskControl, side: UInt64(NX_DEVICELCTLKEYMASK), otherSide: 62),
+        kVK_RightControl: .init(keyCode: 62, aggregate: .maskControl, side: UInt64(NX_DEVICERCTLKEYMASK), otherSide: 59),
+        kVK_Shift: .init(keyCode: 56, aggregate: .maskShift, side: UInt64(NX_DEVICELSHIFTKEYMASK), otherSide: 60),
+        kVK_RightShift: .init(keyCode: 60, aggregate: .maskShift, side: UInt64(NX_DEVICERSHIFTKEYMASK), otherSide: 56),
+        kVK_Function: .init(keyCode: 63, aggregate: .maskSecondaryFn)
+    ]
+
     private static func modifier(for shortcut: XiaomiVoiceShortcut) -> Modifier? {
         switch shortcut {
         case .none: nil
-        case .function:
+        case .function, .functionTap:
             .init(keyCode: CGKeyCode(kVK_Function), aggregate: .maskSecondaryFn)
         case .leftCommand:
             .init(keyCode: CGKeyCode(kVK_Command), aggregate: .maskCommand, side: UInt64(NX_DEVICELCMDKEYMASK),

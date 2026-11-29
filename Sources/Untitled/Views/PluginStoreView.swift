@@ -83,7 +83,9 @@ struct PluginStoreView: View {
     }
 
     private var marketplace: some View {
-        VStack(spacing: 0) {
+        let visible = items
+        let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Text(title)
                     .font(.system(size: 28, weight: .bold)).lineLimit(1)
@@ -119,10 +121,10 @@ struct PluginStoreView: View {
                 }.padding(.horizontal, PanelLayout.contentInset).padding(.bottom, 16)
             }
 
-            PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
+            PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset + scrollerWidth) {
                 LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 16), GridItem(.flexible(minimum: 250))],
                           alignment: .leading, spacing: 12) {
-                    ForEach(items) { item in
+                    ForEach(visible) { item in
                         PluginStoreCard(item: item, openPlugin: openPlugin) { navigation.selectedID = item.id }
                     }
                 }
@@ -132,7 +134,7 @@ struct PluginStoreView: View {
             .overlay {
                 if store.isRefreshing && store.catalog.isEmpty {
                     ProgressView("正在加载插件…")
-                } else if items.isEmpty {
+                } else if visible.isEmpty {
                     ContentUnavailableView(
                         navigation.search.isEmpty ? "暂无插件" : "没有找到插件", systemImage: "magnifyingglass",
                         description: Text(navigation.search.isEmpty ? "可从筛选菜单导入 ZIP。" : "试试其他关键词。")
@@ -180,8 +182,7 @@ private struct PluginStoreCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(item.presentation.name)，查看详情")
-            .accessibilityHint(item.presentation.summary)
+            .accessibilityHint("查看插件详情")
             .panelRegion("store.card.\(item.id).identity")
 
             VStack(spacing: 5) {
@@ -215,7 +216,8 @@ private struct PluginStoreCard: View {
             .fixedSize()
         }
         .padding(12)
-        .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
         .panelRegion("store.card.\(item.id)")
     }
 }

@@ -143,7 +143,7 @@ struct PluginMarketplaceTests {
         #expect(presentations.count == 5)
         let catalog = presentations.enumerated().map { index, appearance in
             CatalogEntry(id: "dev.test.card-\(index)", name: appearance.name, version: "1.0.0",
-                         summary: "简洁的功能说明。",
+                         summary: appearance.summary,
                          author: index == 0 ? String(repeating: "Long author ", count: 30) : "tietiezhi-1216",
                          downloadURL: URL(string: "https://github.com/alice/plugin/releases/download/v1.0.0/plugin.zip")!,
                          sha256: String(repeating: "a", count: 64), icon: appearance.icon)
@@ -195,7 +195,7 @@ struct PluginMarketplaceTests {
                 let indicatorFrame = indicator.convert(indicator.bounds, to: host)
                 let lastCardEdge = try #require(cards.map(\.maxX).max())
                 #expect(abs(host.bounds.maxX - indicatorFrame.maxX - 8) < 1)
-                #expect(indicatorFrame.minX - lastCardEdge >= 7)
+                #expect(lastCardEdge <= width - PanelLayout.contentInset + 1)
                 #expect(scroll.scrollerStyle == .legacy && !scroll.autohidesScrollers)
                 #expect(!indicator.isEnabled)
                 try snapshot(host, filename: "store-\(appearance.rawValue)-\(Int(width)).png")

@@ -2,47 +2,14 @@ import SwiftUI
 import UntitledHost
 import UntitledPluginSDK
 
-struct XiaomiRemoteKeyPicker: View {
-    @Binding var selection: XiaomiRemoteButton
-    let pressed: Set<XiaomiRemoteButton>
-    let isTalking: Bool
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
-            ForEach(XiaomiRemoteButton.allCases) { button in
-                key(button)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("小米遥控器按键")
-    }
-
-    private func key(_ button: XiaomiRemoteButton) -> some View {
-        let active = pressed.contains(button) || (button == .voice && isTalking)
-        let selected = selection == button
-        return Button {
-            selection = button
-        } label: {
-            Label(button.title, systemImage: button.symbol)
-                .fontWeight(selected ? .semibold : .regular)
-                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-        }
-        .buttonStyle(.bordered)
-        .tint(active ? .teal : selected ? .accentColor : nil)
-        .accessibilityLabel(button.title + "键")
-        .accessibilityValue(active ? "已按下" : "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
 struct XiaomiRemoteBindingEditor: View {
     @ObservedObject var controls: XiaomiRemoteControls
     let selection: XiaomiRemoteButton
     let canEnableMapping: Bool
     let connected: Bool
     let reportError: (Error) -> Void
-    @State private var selectedGesture = XiaomiButtonGesture.tap
-    @State private var shortcutError: String?
+    @Binding var selectedGesture: XiaomiButtonGesture
+    @State private var libraryName = ""
 
     var body: some View {
         GroupBox("按键配置") {
@@ -65,6 +32,7 @@ struct XiaomiRemoteBindingEditor: View {
                 } else {
                     gesture
                 }
+                if let last = controls.lastAction { Text("最近动作 · " + last).font(.caption).foregroundStyle(.secondary) }
                 if let issue = controls.configurationIssue {
                     Text(issue).font(.callout).foregroundStyle(.orange)
                 }
@@ -72,11 +40,7 @@ struct XiaomiRemoteBindingEditor: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
         }
-        .onChange(of: selection) { _, _ in
-            selectedGesture = .tap
-            shortcutError = nil
-        }
-        .onChange(of: selectedGesture) { _, _ in shortcutError = nil }
+
     }
 
     @ViewBuilder private var mappingStatus: some View {
@@ -102,34 +66,32 @@ struct XiaomiRemoteBindingEditor: View {
     }
 
     private var gesture: some View {
-        let binding = controls.preferences[selection][selectedGesture]
+        let binding = Binding<XiaomiButtonBinding>(get: {
+            controls.preferences.mappings(for: selection, profile: controls.preferences.selectedProfile)[selectedGesture]
+        }, set: { value in attempt { try controls.setBinding(value, button: selection, gesture: selectedGesture) } })
         return VStack(alignment: .leading, spacing: 8) {
             Picker("触发方式", selection: $selectedGesture) {
                 ForEach(XiaomiButtonGesture.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-
-            Picker("动作", selection: Binding(
-                get: { binding.action },
-                set: { action in
-                    attempt { try controls.setBinding(.init(action: action, shortcut: binding.shortcut),
-                                                      button: selection, gesture: selectedGesture) }
+            }.pickerStyle(.segmented)
+            XiaomiActionEditor(binding: binding, allowsSequence: true)
+            if selectedGesture != .doubleTap {
+                Picker("持续按住时", selection: Binding(get: { controls.preferences.mappings(for: selection, profile: controls.preferences.selectedProfile).heldMode ?? .automatic }, set: { mode in attempt { try controls.setHoldMode(mode, for: selection) } })) {
+                    ForEach(XiaomiHoldMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-            )) {
-                ForEach(XiaomiButtonAction.allCases) { Text($0.title).tag($0) }
             }
-
-            if binding.action == .shortcut {
-                ShortcutRecorder(hotKey: Binding(
-                    get: { binding.shortcut },
-                    set: { shortcut in
-                        attempt { try controls.setBinding(.init(action: .shortcut, shortcut: shortcut),
-                                                          button: selection, gesture: selectedGesture) }
-                    }
-                ), error: $shortcutError, allowedInputs: ShortcutInputKind.keyboard)
-                .fixedSize()
+            if binding.wrappedValue.action == .sequence { XiaomiSequenceEditor(binding: binding) }
+            if let library = controls.preferences.library, !library.isEmpty {
+                Menu("从动作库选取") {
+                    ForEach(library) { entry in Button(entry.name) { binding.wrappedValue = entry.binding } }
+                }
             }
-            if let shortcutError { Text(shortcutError).font(.callout).foregroundStyle(.orange) }
+            HStack {
+                TextField("收藏动作名称", text: $libraryName)
+                Button("存入动作库") {
+                    let entry = XiaomiNamedAction(name: String(libraryName.prefix(80)), binding: binding.wrappedValue)
+                    attempt { try controls.change { $0.library = ($0.library ?? []) + [entry] }; libraryName = "" }
+                }.disabled(libraryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !binding.wrappedValue.isConfigured)
+            }
         }
     }
 
@@ -142,7 +104,16 @@ struct XiaomiRemoteBindingEditor: View {
                 ForEach(XiaomiVoiceShortcut.allCases) { Text($0.title).tag($0) }
             }
             .disabled(!canEnableMapping)
-            Text("按住实体语音键收音。要同步触发听写，请在听写应用中选择 Untitled Microphone 和相同按键。")
+            Toggle("监听实体语音键并主动开麦", isOn: .init(get: { controls.preferences.voiceKeyMonitoring == true },
+                    set: { enabled in attempt { try controls.setVoiceKeyMonitoring(enabled) } }))
+            if controls.preferences.voiceKeyMonitoring == true && !controls.preferences.mappingEnabled {
+                switch controls.inputState {
+                case .active: Label("正在监听实体语音键", systemImage: "checkmark.circle").font(.caption)
+                case .unavailable(let message): Text(message).font(.caption).foregroundStyle(.orange)
+                default: Text("正在等待遥控器按键接口").font(.caption)
+                }
+            }
+            Text("在听写应用中选择同一个回环麦克风和触发键。实体键监听需要输入监控。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }

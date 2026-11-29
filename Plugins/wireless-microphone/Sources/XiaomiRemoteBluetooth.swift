@@ -68,6 +68,8 @@ enum XiaomiRemoteLinkEvent {
     case systemPairingRequired(XiaomiVoiceRemote, String)
     case connectingVoice
     case choosePairedRemote([XiaomiVoiceRemote], String)
+    case linkedDevice(UUID)
+    case battery(Int)
     case subscribed
     case control(Data)
     case audio(Data)
@@ -470,7 +472,8 @@ enum XiaomiRemoteLinkEvent {
         handshakeDeadline = nil
         onEvent?(.progress(.voiceServices))
         guard central === self.central, peripheral === self.peripheral else { return }
-        peripheral.discoverServices([Self.service])
+        onEvent?(.linkedDevice(peripheral.identifier))
+        peripheral.discoverServices([Self.service, CBUUID(string: "180F")])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -497,11 +500,22 @@ enum XiaomiRemoteLinkEvent {
             onEvent?(.failed("这只遥控器未提供兼容的语音服务。请核对型号并重新连接。"))
             return
         }
+        if let battery = peripheral.services?.first(where: { $0.uuid == CBUUID(string: "180F") }) {
+            peripheral.discoverCharacteristics([CBUUID(string: "2A19")], for: battery)
+        }
         peripheral.discoverCharacteristics([Self.command, Self.audio, Self.control], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard peripheral === self.peripheral, service.uuid == Self.service else { return }
+        guard peripheral === self.peripheral else { return }
+        if service.uuid == CBUUID(string: "180F") {
+            if let level = service.characteristics?.first(where: { $0.uuid == CBUUID(string: "2A19") }) {
+                if level.properties.contains(.read) { peripheral.readValue(for: level) }
+                if level.properties.contains(.notify) { peripheral.setNotifyValue(true, for: level) }
+            }
+            return
+        }
+        guard service.uuid == Self.service else { return }
         let characteristics = service.characteristics ?? []
         guard error == nil,
               let command = characteristics.first(where: { $0.uuid == Self.command }),
@@ -548,7 +562,12 @@ enum XiaomiRemoteLinkEvent {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === self.peripheral, notified else { return }
+        guard peripheral === self.peripheral else { return }
+        if characteristic.uuid == CBUUID(string: "2A19") {
+            if error == nil, let value = characteristic.value?.first, value <= 100 { onEvent?(.battery(Int(value))) }
+            return
+        }
+        guard notified else { return }
         if error != nil {
             onEvent?(.failed("遥控器语音连接中断。请重新连接。"))
             return
