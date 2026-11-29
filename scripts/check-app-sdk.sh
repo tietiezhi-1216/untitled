@@ -8,6 +8,8 @@ executable="$(/usr/bin/plutil -extract CFBundleExecutable raw "$app/Contents/Inf
 
 for binary in "$app/Contents/MacOS/$executable" \
     "$app/Contents/Helpers/img2webp" \
+    "$app/Contents/Helpers/UntitledWirelessHistory" \
+    "$app/Contents/Helpers/UntitledWirelessSetup" \
     "$app/Contents/Resources/PeripheralAudio/UntitledMicrophone.driver/Contents/MacOS/UntitledMicrophone"; do
     architectures="$(xcrun lipo -archs "$binary")"
     read -r -a archs <<< "$architectures"
