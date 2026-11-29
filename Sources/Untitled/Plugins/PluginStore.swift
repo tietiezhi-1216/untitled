@@ -365,8 +365,8 @@ package final class PluginStore: ObservableObject {
         let bundled = presentations.appearance(id: manifest.id, repository: manifest.repository, version: manifest.version)
         return PluginPresentation(id: manifest.id, repository: manifest.repository, version: manifest.version,
             name: bundled?.name ?? manifest.name, summary: bundled?.summary ?? manifest.summary,
-            icon: bundled?.icon ?? manifest.icon ?? PluginIcon(symbol: uiRegistry.interface(for: manifest).icon ?? "puzzlepiece.extension", tint: "#5875E7"), readmeURL: bundled?.readmeURL,
-            storefront: bundled?.storefront ?? manifest.storefront)
+            icon: bundled?.icon ?? manifest.icon ?? PluginIcon(symbol: uiRegistry.interface(for: manifest).icon ?? "puzzlepiece.extension", tint: "#5875E7"),
+            readmeURL: bundled?.readmeURL)
     }
 
     package func presentation(for entry: CatalogEntry) -> PluginPresentation {
@@ -374,7 +374,7 @@ package final class PluginStore: ObservableObject {
         let bundled = presentations.appearance(id: entry.id, repository: repository, version: entry.version)
         return PluginPresentation(id: entry.id, repository: repository, version: entry.version,
             name: bundled?.name ?? entry.name, summary: bundled?.summary ?? entry.summary, icon: bundled?.icon ?? entry.icon,
-            readmeURL: bundled?.readmeURL, storefront: bundled?.storefront ?? entry.storefront)
+            readmeURL: bundled?.readmeURL)
     }
 
     package func documentation(for entry: CatalogEntry) async throws -> String? {

@@ -2,7 +2,7 @@ import Foundation
 
 package enum HostInfo {
     package static let name = "Untitled"
-    package static let version = "0.14.2"
+    package static let version = "0.14.3"
     package static let nativeCapabilityVersion = "0.13.53"
     package static let bundleIdentifier = "com.untitled.app"
     package static let repository = URL(string: "https://github.com/tietiezhi-1216/untitled")!
@@ -82,14 +82,12 @@ package struct PluginManifest: Codable, Equatable, Sendable, Identifiable {
     package var ui: PluginInterface?
     package var permissions: [PluginPermissionDeclaration]?
     package var icon: PluginIcon? = nil
-    package var storefront: PluginStorefront? = nil
     package var shortcutInputs: [ShortcutInputKind]? = nil
     package var styles: [String: [String: PluginStyleValue]]? = nil
     package var allowedShortcutInputs: Set<ShortcutInputKind> { shortcutInputs.map { Set($0) } ?? ShortcutInputKind.all }
 
     package func validate() throws {
         try icon?.validate()
-        try storefront?.validate()
         guard schemaVersion == 1 || schemaVersion == 2 else { throw PluginError.invalid("不支持这个插件格式，请更新主程序。") }
         if schemaVersion == 2 {
             guard let ui, let minimum = Version(minimumHostVersion), minimum >= Version("0.4.0")! else {
@@ -117,9 +115,6 @@ package struct PluginManifest: Codable, Equatable, Sendable, Identifiable {
               minimum <= Version(HostInfo.version)! else { throw PluginError.invalid("插件信息无效，或需要更高版本的主程序。") }
         guard GitHubPluginSource.isRepository(repository) else {
             throw PluginError.invalid("插件源码地址必须是 HTTPS GitHub 仓库地址。")
-        }
-        if storefront != nil, minimum < Version("0.12.0")! {
-            throw PluginError.invalid("商店宣传图需要 0.12.0 或更高版本宿主。")
         }
         guard (1...100).contains(actions.count), Set(actions).count == actions.count,
               actions.allSatisfy(\.isValid), templates.count <= 100, Set(templates.map(\.id)).count == templates.count,
@@ -177,7 +172,7 @@ package struct PluginManifest: Codable, Equatable, Sendable, Identifiable {
 
     package init(schemaVersion: Int, id: String, name: String, version: String, summary: String, author: String, repository: URL,
                  minimumHostVersion: String, actions: [ActionKind], templates: [CommandTemplate], ui: PluginInterface? = nil,
-                 permissions: [PluginPermissionDeclaration]? = nil, icon: PluginIcon? = nil, storefront: PluginStorefront? = nil,
+                 permissions: [PluginPermissionDeclaration]? = nil, icon: PluginIcon? = nil,
                  shortcutInputs: [ShortcutInputKind]? = nil, styles: [String: [String: PluginStyleValue]]? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -192,7 +187,6 @@ package struct PluginManifest: Codable, Equatable, Sendable, Identifiable {
         self.ui = ui
         self.permissions = permissions
         self.icon = icon
-        self.storefront = storefront
         self.shortcutInputs = shortcutInputs
         self.styles = styles
     }
@@ -487,11 +481,9 @@ package struct CatalogEntry: Codable, Identifiable, Sendable {
     package let downloadURL: URL
     package let sha256: String
     package var icon: PluginIcon? = nil
-    package var storefront: PluginStorefront? = nil
 
     package func validate() throws {
         try icon?.validate()
-        try storefront?.validate()
         guard GitHubPluginSource.isReleaseArchive(downloadURL),
               sha256.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
               Version(version) != nil, !id.isEmpty, !name.isEmpty else {
@@ -500,7 +492,7 @@ package struct CatalogEntry: Codable, Identifiable, Sendable {
     }
 
     package init(id: String, name: String, version: String, summary: String, author: String, downloadURL: URL, sha256: String,
-                 icon: PluginIcon? = nil, storefront: PluginStorefront? = nil) {
+                 icon: PluginIcon? = nil) {
         self.id = id
         self.name = name
         self.version = version
@@ -509,6 +501,5 @@ package struct CatalogEntry: Codable, Identifiable, Sendable {
         self.downloadURL = downloadURL
         self.sha256 = sha256
         self.icon = icon
-        self.storefront = storefront
     }
 }

@@ -31,6 +31,12 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 - Xcode 直接链接同一 Swift Package 组合产品；新增 App 源码放入其所属 target，不在 Xcode 重复加入。独立实验输入法 target 仍需同步工程。新增字段、动作、权限同步 Swift 校验、JSON Schema、说明和相关验证。
 - 每个插件都检查空闲与停用后的开销；高内存、模型、图像、音视频、批处理等路径先定义输入、并发、缓存和队列预算，测量基线、峰值与释放后的多轮趋势。无界增长、停用后持续工作等回归先修复；未测指标明确标注，不凭编译或单元测试宣称性能合格。具体工具与复现记录见性能规范。
 
+## 界面与插件介绍
+
+- 宿主和插件的界面图标统一使用 Apple SF Symbols，通过 SwiftUI 的 `Image(systemName:)`、`Label(_:systemImage:)` 或 AppKit 的 `NSImage(systemSymbolName:accessibilityDescription:)` 显示。使用最低支持系统可用的符号，新增符号需要提供适用于 macOS 14 的系统符号回退。
+- 商店、插件简介和 README 用文字介绍功能。禁止添加宣传图、装饰插画、图片徽章、自制界面图标或清单中的内嵌图片。截图、录屏、贴图等功能可以显示用户实际操作的内容。
+- Dock 和 Finder 使用独立的应用品牌图标。应用品牌图标与界面符号的使用范围见 [Apple SF Symbols 指南](https://developer.apple.com/design/human-interface-guidelines/sf-symbols)。
+
 ## 分支、自动 PR、合并与发布
 
 - 默认交付流程为 **拉取最新主线并创建独立 worktree → 开发、验证及提交 → 推送并经受保护 PR 合并 → 自动签名和独立发布有新版本的产品 → 验证公开下载 → 清理任务 worktree → 同步本地 main**。这是正常开发任务的持续授权。用户要求只改本地或暂停时，按其范围保留现场。需要暂缓发布的产品改动留在 Draft 或带 `no-automerge` 的 PR。

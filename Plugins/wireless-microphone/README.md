@@ -1,6 +1,6 @@
 # 无线麦
 
-无线麦 3.0.1 适用于 Untitled 0.14.2+ 和 macOS 14+。它在 Untitled 内连接小米蓝牙遥控器 2（RC001）和 2 Pro（RC003），把实体语音键和普通按键用于 Mac 听写及控制。界面中的银色遥控器按 RC003 的实物布局绘制。
+无线麦 3.0.2 适用于 Untitled 0.14.3+ 和 macOS 14+。它在 Untitled 内连接小米蓝牙遥控器 2（RC001）和 2 Pro（RC003），把实体语音键和普通按键用于 Mac 听写及控制。按键卡片显示实体按键、映射动作和触发方式。
 
 ## 连接与收音
 
@@ -12,7 +12,7 @@
 
 ## 按键、方案、聚焦与翻页
 
-- 点遥控器图上的实体键或两侧的动作卡即可编辑。macOS 拒绝独占 2 Pro 键盘接口时，插件会共享读取实体报告。仅在映射启用期间，系统对这只遥控器的原按键处理会暂停。断开、停用或退出时恢复原键位。普通按键支持单击、双击、长按、重复操作或保持键盘动作至松开。语音键有独立设置。双击和长按时间可调。
+- 在「实物布局」中点小米 2 Pro（RC003）对应位置的实体键，或切换到「按键列表」从动作卡编辑。macOS 拒绝独占键盘接口时，插件共享读取这只遥控器的报告，限定到它的 13 个原按键暂时交由插件处理。断开、停用或退出时恢复原键位。普通按键支持单击、双击、长按、重复操作或保持键盘动作至松开。语音键有独立设置。双击和长按时间可调。
 - 可录入真实快捷键或使用屏幕键盘选择修饰键、F1–F20、导航键和数字键盘。动作包括键盘及窗口操作、音量与媒体控制、鼠标移动／点击、翻页、打开应用、聚焦输入框、输入常用语和组合动作。每个组合最多 12 步。相同动作可以存入动作库再次使用。可打开实体动作的浮层反馈。
 - 在「方案与动作」里从当前方案复制新方案、手动切换或指定前台应用。开启自动匹配时，执行该应用的方案，无匹配时使用默认方案。按键动作与组合都在 Mac 上执行。
 - 「聚焦与翻页」支持为当前应用记录标准可编辑输入框的角色与标识，或记录窗口内的相对翻页位置。此过程只记录定位信息。目标应用需要通过 macOS 辅助功能公开相应控件。
@@ -40,4 +40,4 @@
 
 在 Apple Silicon 的隔离测试进程中，模拟 12 段各 4 秒的语音，累计 768,000 个采样和 156 次按键，每轮保存、关闭及删除测试录音。此轮耗时约 82 毫秒，进程物理占用从 2.80 MiB 到 4.44 MiB，最后四轮读数持平。该数据只覆盖本机记录路径，实体蓝牙链路、不同输入法兼容性和整机资源峰值需分别实测。
 
-本插件按 SayAll 公开 macOS 功能独立实现，沿用 Untitled 的 MIT 许可。RC003 图使用原生图形绘制。会员账户、私有语音设备和手机伴侣服务由上游独立提供。可核对 [SayAll 的公开源码版本](https://github.com/HD838A/remote-mic-app/tree/335aca211273f2c0174bed39e5fd8fe89cc5ffda)、[公开与可选私有构建依赖](https://github.com/HD838A/remote-mic-app/blob/335aca211273f2c0174bed39e5fd8fe89cc5ffda/Package.swift)、[照片权利说明](https://github.com/HD838A/remote-mic-app/blob/335aca211273f2c0174bed39e5fd8fe89cc5ffda/THIRD_PARTY_NOTICES.md)及 [Untitled HAL 驱动说明](../peripheral-sharing/Tools/SharingMicrophone/README.md)。
+本插件按 SayAll 公开 macOS 功能独立实现，沿用 Untitled 的 MIT 许可。会员账户、私有语音设备和手机伴侣服务由上游独立提供。可核对 [SayAll 的公开源码版本](https://github.com/HD838A/remote-mic-app/tree/335aca211273f2c0174bed39e5fd8fe89cc5ffda)、[公开与可选私有构建依赖](https://github.com/HD838A/remote-mic-app/blob/335aca211273f2c0174bed39e5fd8fe89cc5ffda/Package.swift)及 [Untitled HAL 驱动说明](../peripheral-sharing/Tools/SharingMicrophone/README.md)。

@@ -39,12 +39,7 @@ struct XiaomiRemoteDiagram: View {
                                 .overlay { Circle().strokeBorder(.black.opacity(0.85)) }
                         }
                         if let glyph = key.glyph {
-                            if button == .tv {
-                                Text("TV").font(.system(size: 9, weight: .semibold))
-                                    .padding(.horizontal, 2).overlay { RoundedRectangle(cornerRadius: 3).stroke() }
-                            } else {
-                                Image(systemName: glyph).font(.system(size: key.light ? 12 : 14, weight: .medium))
-                            }
+                            Image(systemName: glyph).font(.system(size: key.light ? 12 : 14, weight: .medium))
                         }
                         if pressed.contains(button) || (button == .voice && isTalking) {
                             Circle().fill(Color.teal.opacity(0.5))

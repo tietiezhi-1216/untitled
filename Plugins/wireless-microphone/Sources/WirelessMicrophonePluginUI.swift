@@ -67,11 +67,11 @@ private struct WirelessMicrophoneView: View {
                             case .mapping:
                                 connection
                                 GroupBox("小米蓝牙遥控器 2 Pro · RC003") {
-                                    XiaomiRemoteMappingCanvas(controls: controls, selection: .init(get: { selectedButton }, set: { value in
+                                    XiaomiRemoteMappingGrid(controls: controls, selection: .init(get: { selectedButton }, set: { value in
                                         selectedButton = value
                                         withAnimation { scrolling.scrollTo("editor", anchor: .top) }
-                                    }), gesture: $gesture,
-                                                              isTalking: controller.isTalking).padding(6)
+                                    }), gesture: $gesture, isTalking: controller.isTalking)
+                                    .padding(6)
                                 }
                                 XiaomiRemoteBindingEditor(controls: controls, selection: selectedButton, canEnableMapping: canEnableMapping,
                                                           connected: connected, reportError: reportError, selectedGesture: $gesture).id("editor")
