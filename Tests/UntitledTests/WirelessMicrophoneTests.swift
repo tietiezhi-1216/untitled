@@ -199,6 +199,66 @@ import UntitledPluginSDK
         #expect(controller.connection == .connected("MI RC"))
     }
 
+    @Test @MainActor func offersSystemPairingOnlyAfterFailureAndResumesVoiceAfterPairing() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let controller = fixture.controller
+        let link = fixture.link
+        let remote = XiaomiVoiceRemote(id: UUID(), name: "MI RC")
+        var settingsOpened = 0
+        controller.openBluetoothSettings = {
+            settingsOpened += 1
+            return true
+        }
+
+        try controller.discover()
+        link.emit(.devices([remote]))
+        try controller.connect(remote.id)
+        link.emit(.systemPairingRequired(remote, "Pairing required"))
+        #expect(controller.connection == .idle)
+        #expect(controller.systemPairingRemote == remote)
+        #expect(settingsOpened == 0)
+
+        try controller.pairInSystem()
+        #expect(settingsOpened == 1)
+        #expect(link.systemPairingRemote == remote)
+        #expect(controller.connection == .systemPairing("MI RC"))
+        link.emit(.subscribed)
+        #expect(link.writes.isEmpty)
+
+        link.emit(.connectingVoice)
+        link.emit(.subscribed)
+        link.emit(.control(Fixture.capabilities))
+        #expect(controller.connection == .connected("MI RC"))
+        #expect(controller.systemPairingRemote == nil)
+        #expect(link.writes == [XiaomiRemoteVoice.getCapabilities])
+    }
+
+    @Test @MainActor func systemPairingRetainsRecoveryAfterLaunchFailureAndCanBeCancelled() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let controller = fixture.controller
+        let link = fixture.link
+        let remote = XiaomiVoiceRemote(id: UUID(), name: "MI RC")
+        try controller.discover()
+        link.emit(.devices([remote]))
+        try controller.connect(remote.id)
+        link.emit(.systemPairingRequired(remote, "Pairing required"))
+        controller.openBluetoothSettings = { false }
+        #expect(throws: PluginError.self) { try controller.pairInSystem() }
+        #expect(controller.systemPairingRemote == remote)
+        #expect(link.systemPairingRemote == nil)
+
+        controller.openBluetoothSettings = { true }
+        try controller.pairInSystem()
+        controller.stop()
+        link.emit(.connectingVoice)
+        #expect(controller.connection == .idle)
+        #expect(controller.systemPairingRemote == nil)
+        #expect(link.systemPairingRemote == nil)
+        #expect(link.writes.isEmpty)
+    }
+
     @Test @MainActor func permissionGateAndPluginDisableCloseTheRemoteStream() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -325,14 +385,19 @@ import UntitledPluginSDK
         var discoveries = 0
         var stops = 0
         var connectedID: UUID?
+        var systemPairingRemote: XiaomiVoiceRemote?
         var confirmations: [Bool] = []
         var writes: [Data] = []
         func discover() { discoveries += 1 }
         func stopDiscovery() {}
         func connect(_ id: UUID) throws { connectedID = id }
+        func waitForSystemPairing(_ remote: XiaomiVoiceRemote) { systemPairingRemote = remote }
         func confirmPairingCode(_ confirmed: Bool) { confirmations.append(confirmed) }
         func send(_ data: Data) throws { writes.append(data) }
-        func stop() { stops += 1 }
+        func stop() {
+            stops += 1
+            systemPairingRemote = nil
+        }
         func emit(_ event: XiaomiRemoteLinkEvent) { onEvent?(event) }
     }
 

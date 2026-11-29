@@ -7,13 +7,14 @@ import UntitledPluginSDK
     static let pluginID = "com.untitled.wireless-microphone"
 
     enum Connection: Equatable {
-        case idle, discovering, choosing, pairing(String), connecting(String), connected(String)
+        case idle, discovering, choosing, pairing(String), systemPairing(String), connecting(String), connected(String)
     }
 
     @Published private(set) var connection: Connection = .idle
     @Published private(set) var connectionProgress: XiaomiRemoteConnectionProgress = .bluetooth
     @Published private(set) var devices: [XiaomiVoiceRemote] = []
     @Published private(set) var pairingCode: XiaomiRemotePairingCode?
+    @Published private(set) var systemPairingRemote: XiaomiVoiceRemote?
     @Published private(set) var issue: String?
     @Published private(set) var outputIssue: String?
     @Published private(set) var inputName: String?
@@ -23,6 +24,10 @@ import UntitledPluginSDK
     var isRunning: Bool { connection != .idle }
     var isAllowed: () -> Bool = { false }
     var requireBluetooth: () throws -> Void = { throw PluginError.invalid("请先启用无线麦。") }
+    var openBluetoothSettings: () -> Bool = {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") else { return false }
+        return NSWorkspace.shared.open(url)
+    }
 
     private let link: any XiaomiRemoteLink
     private let output: any WirelessMicrophoneAudio
@@ -50,6 +55,7 @@ import UntitledPluginSDK
         guard connection == .idle || connection == .choosing else { return }
         try requireBluetooth()
         issue = nil
+        systemPairingRemote = nil
         connection = .discovering
         if lifecycle.isEmpty { observeSessionEnd() }
         scheduleConnectionDeadline(after: .seconds(20)) { controller in
@@ -79,6 +85,24 @@ import UntitledPluginSDK
         link.confirmPairingCode(confirmed)
         pairingCode = nil
         if !confirmed { stop() }
+    }
+
+    func pairInSystem() throws {
+        guard isAllowed(), connection == .idle, let remote = systemPairingRemote else { return }
+        try requireBluetooth()
+        guard openBluetoothSettings() else { throw PluginError.invalid("无法打开 macOS 蓝牙设置。") }
+        issue = nil
+        connection = .systemPairing(remote.name)
+        observeSessionEnd()
+        scheduleConnectionDeadline(after: .seconds(50)) { controller in
+            controller.offerSystemPairing(remote, issue: "等待 macOS 配对超时。请在蓝牙中确认连接后重试。")
+        }
+        link.waitForSystemPairing(remote)
+    }
+
+    private func offerSystemPairing(_ remote: XiaomiVoiceRemote, issue: String) {
+        stop(reason: issue)
+        systemPairingRemote = remote
     }
 
     private func beginPairing(named name: String) {
@@ -119,6 +143,7 @@ import UntitledPluginSDK
         frameBytes = nil
         devices = []
         pairingCode = nil
+        systemPairingRemote = nil
         connection = .idle
         issue = reason
         outputIssue = nil
@@ -145,13 +170,24 @@ import UntitledPluginSDK
             }
         case .pairingCode(let code):
             if case .pairing = connection { pairingCode = code }
+        case .systemPairingRequired(let remote, let message):
+            offerSystemPairing(remote, issue: message)
         case .connectingVoice:
-            if case .pairing(let name) = connection { connectVoice(named: name) }
+            switch connection {
+            case .pairing(let name), .systemPairing(let name):
+                systemPairingRemote = nil
+                connectVoice(named: name)
+            default: break
+            }
         case .choosePairedRemote(let devices, let message):
-            guard case .pairing = connection else { return }
+            switch connection {
+            case .pairing, .systemPairing: break
+            default: return
+            }
             connectionDeadline?.cancel()
             connectionDeadline = nil
             pairingCode = nil
+            systemPairingRemote = nil
             self.devices = devices
             issue = message
             connection = .choosing

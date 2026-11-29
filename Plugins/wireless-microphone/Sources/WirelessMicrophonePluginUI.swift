@@ -65,7 +65,10 @@ private struct WirelessMicrophoneView: View {
                     Spacer()
                     connectionControls
                 }
-                if !connected {
+                if case .systemPairing(let name) = controller.connection {
+                    Text("在打开的蓝牙设置里连接 \(name)。配对完成后，无线麦会继续接通语音。")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if !connected {
                     Text("支持小米蓝牙遥控器 2 和 2 Pro。首次连接时，同时长按遥控器的主页键和菜单键，然后在下方选择遥控器。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -74,6 +77,9 @@ private struct WirelessMicrophoneView: View {
                 }
                 if let issue = controller.issue {
                     Text(issue).font(.callout).foregroundStyle(.orange)
+                }
+                if controller.connection == .idle, controller.systemPairingRemote != nil {
+                    Button("在 macOS 蓝牙中配对") { attempt { try controller.pairInSystem() } }
                 }
                 if controller.connection == .discovering || controller.connection == .choosing {
                     ForEach(controller.devices) { device in
@@ -101,7 +107,7 @@ private struct WirelessMicrophoneView: View {
             if controller.isRunning { Button("关闭") { controller.stop() } }
         case .discovering:
             Button("停止查找") { controller.stop() }
-        case .pairing, .connecting:
+        case .pairing, .systemPairing, .connecting:
             Button("取消连接") { controller.stop() }
         case .connected:
             Button("断开") { controller.stop() }
@@ -166,6 +172,7 @@ private struct WirelessMicrophoneView: View {
         case .discovering: "正在查找遥控器"
         case .choosing: controller.devices.isEmpty ? "未找到附近的小米遥控器" : "请选择遥控器"
         case .pairing(let name): "正在配对 \(name)"
+        case .systemPairing(let name): "等待 macOS 配对 \(name)"
         case .connecting(let name): "\(controller.connectionProgress.title) · \(name)"
         case .connected(let name): "已连接 \(name)"
         }

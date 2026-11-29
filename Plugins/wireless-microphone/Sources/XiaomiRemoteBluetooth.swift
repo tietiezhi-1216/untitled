@@ -65,6 +65,7 @@ enum XiaomiRemoteLinkEvent {
     case progress(XiaomiRemoteConnectionProgress)
     case startingPairing
     case pairingCode(XiaomiRemotePairingCode)
+    case systemPairingRequired(XiaomiVoiceRemote, String)
     case connectingVoice
     case choosePairedRemote([XiaomiVoiceRemote], String)
     case subscribed
@@ -78,6 +79,7 @@ enum XiaomiRemoteLinkEvent {
     func discover()
     func stopDiscovery()
     func connect(_ id: UUID) throws
+    func waitForSystemPairing(_ remote: XiaomiVoiceRemote)
     func confirmPairingCode(_ confirmed: Bool)
     func send(_ command: Data) throws
     func stop()
@@ -101,6 +103,11 @@ enum XiaomiRemoteLinkEvent {
         let remote: XiaomiVoiceRemote
         let preferredID: UUID?
         let previouslyConnected: Set<UUID>
+
+        var recoveryRemote: XiaomiVoiceRemote {
+            guard let preferredID else { return remote }
+            return .init(id: preferredID, name: remote.name)
+        }
     }
 
     private struct PairingLookup {
@@ -117,8 +124,10 @@ enum XiaomiRemoteLinkEvent {
     private var handshakeDeadline: Task<Void, Never>?
     private var recoveryCandidate: Candidate?
     private var pairTarget: PairingTarget?
+    private var systemPairingRemote: XiaomiVoiceRemote?
     private var pairedLookup: Task<Void, Never>?
     private var peripheral: CBPeripheral?
+    private var voiceRemote: XiaomiVoiceRemote?
     private var command: CBCharacteristic?
     private var audio: CBCharacteristic?
     private var control: CBCharacteristic?
@@ -137,6 +146,15 @@ enum XiaomiRemoteLinkEvent {
         candidates.removeAll(keepingCapacity: true)
         nearby.removeAll(keepingCapacity: true)
         onEvent?(.devices([]))
+        prepareCentral()
+    }
+
+    func waitForSystemPairing(_ remote: XiaomiVoiceRemote) {
+        systemPairingRemote = remote
+        prepareCentral()
+    }
+
+    private func prepareCentral() {
         if let central { updateState(central) }
         else {
             let manager = CBCentralManager(delegate: self, queue: .main,
@@ -154,18 +172,19 @@ enum XiaomiRemoteLinkEvent {
 
     func connect(_ id: UUID) throws {
         guard let central, central.state == .poweredOn, peripheral == nil,
-              pairTarget == nil, pairingLookup == nil else {
+              pairTarget == nil, pairingLookup == nil, systemPairingRemote == nil else {
             throw PluginError.invalid("遥控器已不在列表中。请重新查找。")
         }
         if let candidate = candidates.first(where: { $0.remote.id == id }) {
-            let hasSystemLink = connectedCandidates(using: central).contains { $0.remote.id == id }
-            if hasSystemLink || XiaomiVoiceRemote.supportedName(candidate.remote.name) == nil {
+            if let connected = connectedCandidates(using: central).first(where: { $0.remote.id == id }) {
+                connectVoice(connected, using: central)
+            } else if XiaomiVoiceRemote.supportedName(candidate.remote.name) == nil {
                 connectVoice(candidate, using: central)
             } else {
                 lookForPairing(candidate, using: central)
             }
         } else if let remote = nearby.first(where: { $0.id == id }) {
-            try startPairing(remote, preferredID: nil, using: central)
+            startPairing(remote, preferredID: nil, using: central)
         } else {
             throw PluginError.invalid("遥控器已不在列表中。请重新查找。")
         }
@@ -186,31 +205,36 @@ enum XiaomiRemoteLinkEvent {
             self.pairingLookup = nil
             self.pairingLookupDeadline = nil
             if let failure = lookup.previousFailure {
-                self.onEvent?(.failed(failure))
+                self.onEvent?(.systemPairingRequired(lookup.candidate.remote, failure))
             } else {
-                self.connectVoice(lookup.candidate, using: central, canRecoverPairing: true)
+                let current = self.connectedCandidates(using: central).first { $0.remote.id == lookup.candidate.remote.id }
+                self.connectVoice(current ?? lookup.candidate, using: central, canRecoverPairing: current == nil)
             }
         }
     }
 
-    private func startPairing(_ remote: XiaomiVoiceRemote, preferredID: UUID?, using central: CBCentralManager) throws {
+    private func startPairing(_ remote: XiaomiVoiceRemote, preferredID: UUID?, using central: CBCentralManager) {
         pairingLookupDeadline?.cancel()
         pairingLookupDeadline = nil
         pairingLookup = nil
         cancelVoiceConnection(using: central)
         let connected = connectedCandidates(using: central)
-        pairTarget = .init(remote: remote, preferredID: preferredID, previouslyConnected: Set(connected.map(\.remote.id)))
+        let target = PairingTarget(remote: remote, preferredID: preferredID, previouslyConnected: Set(connected.map(\.remote.id)))
+        pairTarget = target
         stopDiscovery()
         // Retain the selected IOBluetooth device until pair() transfers it to the system pairing operation.
-        try pairing.pair(remote.id)
-        onEvent?(.startingPairing)
+        do {
+            try pairing.pair(remote.id)
+            onEvent?(.startingPairing)
+        } catch {
+            onEvent?(.systemPairingRequired(target.recoveryRemote, error.localizedDescription))
+        }
     }
 
     private func pairMatchingRemote(using central: CBCentralManager) -> Bool {
         guard let candidate = pairingLookup?.candidate ?? recoveryCandidate,
               let match = candidate.remote.pairingCandidate(among: nearby, direct: candidates.map(\.remote)) else { return false }
-        do { try startPairing(match, preferredID: candidate.remote.id, using: central) }
-        catch { onEvent?(.failed(error.localizedDescription)) }
+        startPairing(match, preferredID: candidate.remote.id, using: central)
         return true
     }
 
@@ -220,6 +244,7 @@ enum XiaomiRemoteLinkEvent {
         if !canRecoverPairing { pairing.stopDiscovery() }
         recoveryCandidate = canRecoverPairing ? candidate : nil
         peripheral = candidate.peripheral
+        voiceRemote = candidate.remote
         candidate.peripheral.delegate = self
         onEvent?(.progress(.bluetooth))
         guard central === self.central, peripheral === candidate.peripheral else { return }
@@ -236,6 +261,7 @@ enum XiaomiRemoteLinkEvent {
         handshakeDeadline?.cancel()
         handshakeDeadline = nil
         recoveryCandidate = nil
+        voiceRemote = nil
         if let peripheral {
             self.peripheral = nil
             peripheral.delegate = nil
@@ -251,6 +277,8 @@ enum XiaomiRemoteLinkEvent {
         if canRecoverPairing, let candidate = recoveryCandidate, central.state == .poweredOn {
             cancelVoiceConnection(using: central)
             lookForPairing(candidate, using: central, afterFailure: message)
+        } else if canRecoverPairing, let voiceRemote, XiaomiVoiceRemote.supportedName(voiceRemote.name) != nil {
+            onEvent?(.systemPairingRequired(voiceRemote, message))
         } else {
             onEvent?(.failed(message))
         }
@@ -278,6 +306,7 @@ enum XiaomiRemoteLinkEvent {
         pairedLookup?.cancel()
         pairedLookup = nil
         pairTarget = nil
+        systemPairingRemote = nil
         cancelVoiceConnection(using: central)
         central?.delegate = nil
         central = nil
@@ -293,6 +322,14 @@ enum XiaomiRemoteLinkEvent {
     private func updateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
+            if let remote = systemPairingRemote {
+                guard pairedLookup == nil else { return }
+                let connected = connectedCandidates(using: central)
+                let target = PairingTarget(remote: remote, preferredID: remote.needsPairing ? nil : remote.id,
+                                           previouslyConnected: Set(connected.map(\.remote.id)))
+                lookUpPairedRemote(target, using: central, isSystemPairing: true)
+                return
+            }
             guard wantsDiscovery else { return }
             for candidate in connectedCandidates(using: central) { add(candidate) }
             if !central.isScanning {
@@ -301,7 +338,7 @@ enum XiaomiRemoteLinkEvent {
             }
             pairing.discover()
         case .resetting:
-            if peripheral != nil || pairTarget != nil || pairingLookup != nil {
+            if peripheral != nil || pairTarget != nil || pairingLookup != nil || systemPairingRemote != nil {
                 onEvent?(.failed("蓝牙正在重启。请重新连接遥控器。"))
             }
         case .unknown:
@@ -336,9 +373,9 @@ enum XiaomiRemoteLinkEvent {
     private func connectedCandidates(using central: CBCentralManager) -> [Candidate] {
         var result: [Candidate] = []
         var seen = Set<UUID>()
-        for service in [Self.service] + Self.connectedServices {
-            for device in central.retrieveConnectedPeripherals(withServices: [service]) {
-                if let found = candidate(device, names: [device.name], hasVoiceService: service == Self.service),
+        for (services, hasVoiceService) in [([Self.service], true), (Self.connectedServices, false)] {
+            for device in central.retrieveConnectedPeripherals(withServices: services) {
+                if let found = candidate(device, names: [device.name], hasVoiceService: hasVoiceService),
                    seen.insert(found.remote.id).inserted {
                     result.append(found)
                 }
@@ -377,32 +414,41 @@ enum XiaomiRemoteLinkEvent {
             guard let central, let pairTarget else { return }
             lookUpPairedRemote(pairTarget, using: central)
         case .failed(let message):
-            if pairTarget != nil { onEvent?(.failed(message)) }
+            if let target = pairTarget { onEvent?(.systemPairingRequired(target.recoveryRemote, message)) }
         }
     }
 
-    private func lookUpPairedRemote(_ target: PairingTarget, using central: CBCentralManager) {
+    private func lookUpPairedRemote(_ target: PairingTarget, using central: CBCentralManager, isSystemPairing: Bool = false) {
         pairedLookup = Task { @MainActor [weak self, weak central] in
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(isSystemPairing ? 45 : 10)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(450))
+                try? await Task.sleep(for: .milliseconds(isSystemPairing ? 1_000 : 450))
                 guard !Task.isCancelled, let self, let central, central === self.central else { return }
                 let connected = self.connectedCandidates(using: central)
-                let newRemotes = connected.filter { !target.previouslyConnected.contains($0.remote.id) }
-                let matchingNames = newRemotes.filter { $0.remote.hasSameName(as: target.remote) }
+                let matchingNames = connected.filter { $0.remote.hasSameName(as: target.remote) }
+                let newMatches = matchingNames.filter { !target.previouslyConnected.contains($0.remote.id) }
+                let ambiguous = isSystemPairing ? matchingNames.count > 1 : newMatches.count > 1
                 let preferred = target.preferredID.flatMap { id in connected.first { $0.remote.id == id } }
-                if let match = preferred ?? (matchingNames.count == 1 ? matchingNames.first : nil) {
+                if let match = preferred ?? (ambiguous ? nil : newMatches.first) {
                     self.completePairing()
                     self.onEvent?(.connectingVoice)
                     self.connectVoice(match, using: central)
                     return
                 }
-                if matchingNames.count > 1 || ContinuousClock.now >= deadline {
+                if ambiguous || ContinuousClock.now >= deadline {
                     self.completePairing()
+                    if isSystemPairing, connected.isEmpty {
+                        self.onEvent?(.systemPairingRequired(target.remote, "macOS 还没有连上这只遥控器。请在系统蓝牙中确认连接后重试。"))
+                        return
+                    }
                     self.candidates = Array(connected.prefix(12))
-                    let message = connected.isEmpty
+                    let message = if isSystemPairing {
+                        "请从列表中选择刚在 macOS 配对的遥控器。"
+                    } else {
+                        connected.isEmpty
                         ? "遥控器已配对，正在等待语音服务。唤醒遥控器后再查找。"
                         : "遥控器已配对。请从列表中选择刚配对的遥控器。"
+                    }
                     self.onEvent?(.choosePairedRemote(self.candidates.map(\.remote), message))
                     return
                 }
@@ -412,6 +458,7 @@ enum XiaomiRemoteLinkEvent {
 
     private func completePairing() {
         pairTarget = nil
+        systemPairingRemote = nil
         pairedLookup = nil
         nearby.removeAll()
         pairing.stop()
