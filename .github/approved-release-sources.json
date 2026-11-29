@@ -18,5 +18,13 @@
     "tags": [
       "v0.13.58"
     ]
+  },
+  "e6e473edb5b6073e41d17b777ef30ec2732b978f": {
+    "baseline": "v0.13.59",
+    "tags": [
+      "v0.13.60",
+      "plugin-wireless-microphone-v2.0.3"
+    ],
+    "allow_older_preview": true
   }
 }
