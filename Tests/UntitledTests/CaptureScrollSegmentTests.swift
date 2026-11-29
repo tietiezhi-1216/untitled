@@ -495,7 +495,7 @@ import UntitledPluginSDK
         for width in [CGFloat(390), 275] {
             let observation = ScrollToolbarBounds()
             let body = CaptureScrollToolbar(session: session, showPreview: width < 300)
-                .background(PanelPalette.content(.dark))
+                .background(Color(nsColor: .windowBackgroundColor))
                 .coordinateSpace(name: PanelLayout.coordinateSpace)
                 .onPreferenceChange(PanelLayoutBoundsKey.self) { value in MainActor.assumeIsolated { observation.frames = value } }
             let host = NSHostingView(rootView: body)

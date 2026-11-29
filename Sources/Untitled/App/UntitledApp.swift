@@ -27,6 +27,17 @@ struct UntitledApp: App {
         Window(HostInfo.name, id: "main") {
             ContentView()
                 .environmentObject(store)
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        SettingsLink {
+                            Label("应用设置", systemImage: "gearshape")
+                                .labelStyle(.iconOnly)
+                        }
+                        .help("应用设置（⌘,）")
+                        .accessibilityIdentifier("panel.settings")
+                    }
+                }
+                .toolbarBackground(.visible, for: .windowToolbar)
                 .onAppear { [store, appDelegate] in
                     appDelegate.prepareForQuit = { [weak store] in await store?.prepareForQuit() ?? true }
                     appDelegate.showMainWindow = { [weak store] in store?.showMainWindow() }
@@ -36,7 +47,7 @@ struct UntitledApp: App {
                     Task { await store.launch(arguments: arguments) }
                 }
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: true))
         .defaultSize(width: 1040, height: 720)
         .onChange(of: appearance, initial: true) { _, appearance in
             // 在应用层统一更新窗口与 SwiftUI 内容；nil 会恢复系统外观继承。

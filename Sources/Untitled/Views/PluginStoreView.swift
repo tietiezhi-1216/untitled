@@ -88,7 +88,7 @@ struct PluginStoreView: View {
                 Text(title)
                     .font(.system(size: 28, weight: .bold)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle()).panelWindowDragArea().panelRegion("panel.title")
+                    .panelRegion("panel.title")
                 Menu {
                     Picker("排序", selection: $navigation.sort) {
                         ForEach(PluginStoreSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -107,7 +107,7 @@ struct PluginStoreView: View {
                 .foregroundStyle(Color.accentColor).font(.system(size: 13, weight: .medium))
                 .fixedSize().panelRegion("store.filter")
             }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 64).padding(.bottom, 18)
+            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 18)
             .panelRegion("panel.header")
             PanelDivider().padding(.bottom, 28)
 
