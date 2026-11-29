@@ -366,17 +366,35 @@ struct PanelLayoutBoundsKey: PreferenceKey {
 }
 #endif
 
-struct PanelTitlebarSeparator: NSViewRepresentable {
-    func makeNSView(context: Context) -> Anchor { Anchor() }
+struct PanelWindowAppearance: NSViewRepresentable {
+    let reduceTransparency: Bool
+
+    func makeNSView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.reduceTransparency = reduceTransparency
+        return view
+    }
 
     func updateNSView(_ view: Anchor, context: Context) {
-        view.window?.titlebarSeparatorStyle = .none
+        view.reduceTransparency = reduceTransparency
+        view.applyAppearance()
     }
 
     final class Anchor: NSView {
+        var reduceTransparency = false
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            window?.titlebarSeparatorStyle = .none
+            applyAppearance()
+        }
+
+        func applyAppearance() {
+            guard let window else { return }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+            // Keep the area behind the sidebar transparent to the window server.
+            if window.isOpaque != reduceTransparency { window.isOpaque = reduceTransparency }
+            let background: NSColor = reduceTransparency ? .windowBackgroundColor : .clear
+            if window.backgroundColor != background { window.backgroundColor = background }
         }
     }
 }
@@ -388,12 +406,32 @@ struct PanelSidebarSurface: ViewModifier {
         if reduceTransparency {
             content.background(Color(nsColor: .controlBackgroundColor))
         } else if #available(macOS 26, *) {
-            // Cut the glass at the column boundary before its rim can form an outline.
-            content.glassEffect(.clear, in: Rectangle().inset(by: -12)).clipped()
+            content.background {
+                // Keep the glass rim and its opacity separate from the navigation labels.
+                Color.clear
+                    .glassEffect(.clear, in: Rectangle().inset(by: -12))
+                    .opacity(0.32)
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         } else {
-            content.background(.regularMaterial)
+            content
         }
     }
+}
+
+struct PanelDesktopBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        view.alphaValue = 0.65
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 struct PanelSettingsLink: View {
