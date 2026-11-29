@@ -4,11 +4,12 @@ source_dir="$(cd "$(dirname "$0")" && pwd)"
 stage="$1"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-xcrun swiftc "$source_dir/History/HistoryService.swift" "$source_dir/HistoryTests/main.swift" -o "$work/check"
+history_sources=("$source_dir/History/HistoryService.swift" "$source_dir/History/TranscriptQueries.swift")
+xcrun swiftc "${history_sources[@]}" "$source_dir/HistoryTests/main.swift" -o "$work/check"
 "$work/check"
 for arch in $UNTITLED_BUILD_ARCHS; do
     xcrun swiftc -O -target "$arch-apple-macos14.0" -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
-        "$source_dir/History/HistoryService.swift" "$source_dir/History/main.swift" -o "$work/history-$arch"
+        "${history_sources[@]}" "$source_dir/History/main.swift" -o "$work/history-$arch"
     xcrun swiftc -O -target "$arch-apple-macos14.0" -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
         "$source_dir/Setup/main.swift" -o "$work/setup-$arch"
 done

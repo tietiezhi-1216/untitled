@@ -24,6 +24,10 @@ struct XiaomiUtterance: Codable, Identifiable {
     let date: Date
     let application: String
     let text: String
+    var startedAt: Date?
+    var bundleIdentifier: String?
+    var timeZoneIdentifier: String?
+    var source: String?
 }
 
 @MainActor final class WirelessMicrophoneJournal: ObservableObject {
@@ -76,6 +80,8 @@ struct XiaomiUtterance: Codable, Identifiable {
         }
     }
 
+    func usage(on date: Date) -> XiaomiUsageDay { days[key(date)] ?? .init() }
+
     func keyDown(_ button: XiaomiRemoteButton, now: Date = Date()) {
         guard directory != nil else { return }
         days[key(now), default: .init()].keys[button.rawValue, default: 0] += 1
@@ -123,16 +129,15 @@ struct XiaomiUtterance: Codable, Identifiable {
         if !enable { capture.cancel() }
     }
 
-    func startCapture(allowed: @escaping () -> Bool) {
+    func startCapture(source: String, allowed: @escaping () -> Bool) {
         guard keepsHistory, allowed() else { return }
-        capture.arm(allowed: allowed)
+        capture.arm(source: source, allowed: allowed)
     }
 
     func finishCapture(hasAudio: Bool) {
         guard keepsHistory, hasAudio else { capture.cancel(); return }
-        capture.finish { [weak self] app, text in
+        capture.finish { [weak self] entry in
             guard let self, self.keepsHistory else { return }
-            let entry = XiaomiUtterance(id: UUID(), date: .now, application: app, text: text)
             do {
                 let next = [entry] + Array(self.history.prefix(499))
                 try self.write(next, "revisit.json")
@@ -155,6 +160,8 @@ struct XiaomiUtterance: Codable, Identifiable {
 @MainActor private final class XiaomiDictationCapture {
     struct Anchor {
         let process: NSRunningApplication
+        let began: Date
+        let source: String
         let element: AXUIElement
         let offset: CFIndex
         let replaced: CFIndex
@@ -166,21 +173,22 @@ struct XiaomiUtterance: Codable, Identifiable {
     private var allowed: (() -> Bool)?
     private var settle: Task<Void, Never>?
 
-    func arm(allowed: @escaping () -> Bool) {
+    func arm(source: String, allowed: @escaping () -> Bool) {
         cancel()
         guard allowed(), let app = XiaomiApplicationAccess.front, app != .current,
               let node = XiaomiApplicationAccess.focused(app), XiaomiApplicationAccess.editable(node),
               let range = selection(node), let count = count(node), range.location >= 0, range.length >= 0,
               range.location + range.length <= count else { return }
-        anchor = Anchor(process: app, element: node, offset: range.location, replaced: range.length, count: count,
+        anchor = Anchor(process: app, began: .now, source: source, element: node, offset: range.location, replaced: range.length, count: count,
                         keyDowns: CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown),
                         clicks: CGEventSource.counterForEventType(.hidSystemState, eventType: .leftMouseDown))
         self.allowed = allowed
     }
 
-    func finish(onFinal: @escaping (String, String) -> Void) {
+    func finish(onFinal: @escaping (XiaomiUtterance) -> Void) {
         guard let anchor, let allowed else { return }
         self.anchor = nil
+        let endedAt = Date()
         settle?.cancel()
         settle = Task { [weak self] in
             var last: String?, stable = 0
@@ -202,7 +210,9 @@ struct XiaomiUtterance: Codable, Identifiable {
                 if last == text { stable += 1 } else { stable = 0; last = text }
                 if stable >= 2 {
                     if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        onFinal(anchor.process.localizedName ?? anchor.process.bundleIdentifier ?? "应用", text)
+                        onFinal(XiaomiUtterance(id: UUID(), date: endedAt, application: anchor.process.localizedName ?? "应用",
+                                               text: text, startedAt: anchor.began, bundleIdentifier: anchor.process.bundleIdentifier,
+                                               timeZoneIdentifier: TimeZone.current.identifier, source: anchor.source))
                     }
                     return
                 }

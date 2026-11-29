@@ -26,6 +26,7 @@ struct XiaomiUsageView: View {
                     }.frame(height: CGFloat(max(70, usage.keys.count * 26))).padding(6)
                 }
             }
+            XiaomiUsageCalendar(journal: journal)
             if let actions = usage.actions, !actions.isEmpty {
                 GroupBox("动作排行") {
                     VStack(alignment: .leading) {

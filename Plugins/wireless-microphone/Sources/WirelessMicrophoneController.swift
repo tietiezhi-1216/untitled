@@ -254,7 +254,7 @@ import UntitledPluginSDK
             guard let self else { return }
             self.localCaptureBegan = .now
             self.recordings.begin()
-            if routed { self.startVoiceDestination() }
+            if routed { self.startVoiceDestination(source: "macMicrophone") }
         }, onEnd: { [weak self] samples in
             guard let self else { return }
             self.controls.releaseVoiceShortcut()
@@ -285,9 +285,9 @@ import UntitledPluginSDK
         }
     }
 
-    private func startVoiceDestination() {
+    private func startVoiceDestination(source: String) {
         if controls.preferences.voiceShortcut != .none {
-            journal.startCapture { [weak self] in self?.isAllowed() == true && self?.controls.authorized(.accessibility) == true }
+            journal.startCapture(source: source) { [weak self] in self?.isAllowed() == true && self?.controls.authorized(.accessibility) == true }
         }
         controls.pressVoiceShortcut()
     }
@@ -457,7 +457,7 @@ import UntitledPluginSDK
         issue = nil
         refreshRoute()
         shouldFeed = inputName != nil
-        if shouldFeed { startVoiceDestination() }
+        if shouldFeed { startVoiceDestination(source: "xiaomiRemote") }
         else { output.stop() }
         if !wasOpening { voiceReport = VoiceReport(keyObserved: true) }
         voiceReport.streamStarted = true
