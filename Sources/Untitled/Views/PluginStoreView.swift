@@ -70,7 +70,8 @@ struct PluginStoreView: View {
     var body: some View {
         Group {
             if let selectedID = navigation.selectedID, let item = allItems.first(where: { $0.id == selectedID }) {
-                PluginStoreDetailView(item: item, goBack: { navigation.selectedID = nil }, openPlugin: openPlugin)
+                PluginStoreDetailView(item: item, showsSettings: true,
+                                      goBack: { navigation.selectedID = nil }, openPlugin: openPlugin)
             } else { marketplace }
         }
         .task { if store.catalog.isEmpty { await store.refreshCatalog() } }
@@ -83,11 +84,13 @@ struct PluginStoreView: View {
     }
 
     private var marketplace: some View {
-        VStack(spacing: 0) {
+        let visible = items
+        return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Text(title)
                     .font(.system(size: 28, weight: .bold)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle()).panelWindowDragArea()
                     .panelRegion("panel.title")
                 Menu {
                     Picker("排序", selection: $navigation.sort) {
@@ -106,8 +109,9 @@ struct PluginStoreView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.visible)
                 .foregroundStyle(Color.accentColor).font(.system(size: 13, weight: .medium))
                 .fixedSize().panelRegion("store.filter")
+                PanelSettingsLink()
             }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 26)
+            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 16)
             .panelRegion("panel.header")
 
             if let error = store.catalogError {
@@ -119,9 +123,9 @@ struct PluginStoreView: View {
             }
 
             PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
-                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 26), GridItem(.flexible(minimum: 250), spacing: 26)],
-                          alignment: .leading, spacing: 34) {
-                    ForEach(items) { item in
+                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 18), GridItem(.flexible(minimum: 250), spacing: 18)],
+                          alignment: .leading, spacing: 20) {
+                    ForEach(visible) { item in
                         PluginStoreCard(item: item, openPlugin: openPlugin) { navigation.selectedID = item.id }
                     }
                 }
@@ -163,50 +167,60 @@ private struct PluginStoreCard: View {
     let select: () -> Void
 
     private var actionTitle: String { item.hasUpdate ? "更新" : (item.plugin == nil ? "获取" : "打开") }
+
     var body: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 10) {
-                Button(action: select) {
-                    HStack(spacing: 12) {
-                        PluginIconView(icon: item.presentation.icon, size: 50)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.presentation.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
-                            Text(item.author).font(.system(size: 10)).foregroundStyle(.tertiary)
-                        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("\(item.presentation.name)，查看详情")
-                .panelRegion("store.card.\(item.id).identity")
-                VStack(spacing: 5) {
-                    Button {
-                        if let entry = item.entry, item.plugin == nil || item.hasUpdate {
-                            isAcquiring = true
-                            Task { await store.install(entry); isAcquiring = false }
-                        } else { openPlugin(item.id) }
-                    } label: {
-                        Group {
-                            if isAcquiring { ProgressView().controlSize(.small) }
-                            else { Text(actionTitle).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor) }
-                        }
-                        .frame(width: 66, height: 27)
-                        .background(scheme == .dark ? Color.white.opacity(0.94) : Color.primary.opacity(0.065), in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain).disabled(store.isInstalling)
-                    .accessibilityLabel("\(actionTitle)\(item.presentation.name)")
-                    .panelRegion("store.card.\(item.id).action")
-                    Text(item.plugin == nil ? "适用于 Mac" : (item.plugin?.isEnabled == false ? "已停用" : "已安装"))
-                        .font(.system(size: 9)).foregroundStyle(.tertiary)
-                }
-            }
-            .frame(height: 62).panelRegion("store.card.\(item.id).header")
+        VStack(spacing: 12) {
+            header.frame(height: 54)
             Button(action: select) { PluginPromotionView(presentation: item.presentation) }
-                .buttonStyle(.plain).accessibilityLabel("\(item.presentation.name)，查看说明")
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(item.presentation.name)，查看说明")
                 .panelRegion("store.card.\(item.id).preview")
         }
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
         .panelRegion("store.card.\(item.id)")
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button(action: select) {
+                HStack(spacing: 12) {
+                    PluginIconView(icon: item.presentation.icon, size: 50)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.presentation.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
+                        Text(item.author).font(.system(size: 10)).foregroundStyle(.tertiary)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("\(item.presentation.name)，查看详情")
+            .panelRegion("store.card.\(item.id).identity")
+            VStack(spacing: 5) {
+                Button {
+                    if let entry = item.entry, item.plugin == nil || item.hasUpdate {
+                        isAcquiring = true
+                        Task { await store.install(entry); isAcquiring = false }
+                    } else { openPlugin(item.id) }
+                } label: {
+                    Group {
+                        if isAcquiring { ProgressView().controlSize(.small) }
+                        else { Text(actionTitle).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor) }
+                    }
+                    .frame(width: 66, height: 27)
+                    .background(scheme == .dark ? Color.white.opacity(0.94) : Color.primary.opacity(0.065), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).disabled(store.isInstalling)
+                .accessibilityLabel("\(actionTitle)\(item.presentation.name)")
+                .panelRegion("store.card.\(item.id).action")
+                Text(item.plugin == nil ? "适用于 Mac" : (item.plugin?.isEnabled == false ? "已停用" : "已安装"))
+                    .font(.system(size: 9)).foregroundStyle(.tertiary)
+            }
+        }
+        .panelRegion("store.card.\(item.id).header")
     }
 }

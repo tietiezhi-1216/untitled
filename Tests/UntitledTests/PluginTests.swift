@@ -456,12 +456,12 @@ struct PluginTests {
             let host = NSHostingView(rootView: root)
             let window = NSWindow(
                 contentRect: NSRect(x: 100, y: 100, width: 1040, height: 720),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false
             )
             window.isReleasedWhenClosed = false
-            let toolbar = NSToolbar(identifier: "layout-test")
-            window.toolbar = toolbar
-            window.toolbarStyle = .unified
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
             let originalWindowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
                 .compactMap { window.standardWindowButton($0) }
             window.contentView = host
@@ -488,14 +488,15 @@ struct PluginTests {
                     let row = try #require(frames["command.\(command.id.uuidString)"])
                     #expect(abs(bounds.width - host.bounds.width) < 1)
                     #expect(abs(bounds.height - host.bounds.height) < 1)
-                    let inset = PanelLayout.sidebarInset
-                    #expect(abs(sidebar.width - (PanelLayout.sidebarWidth - 2 * inset)) < 1)
-                    #expect(abs(sidebar.minX - bounds.minX - inset) < 1)
-                    #expect(abs(sidebar.minY - bounds.minY - inset) < 1)
-                    #expect(abs(bounds.maxY - sidebar.maxY - inset) < 1)
+                    let settings = try #require(frames["panel.settings"])
+                    #expect(abs(sidebar.width - PanelLayout.sidebarWidth) < 1)
+                    #expect(abs(sidebar.minX - bounds.minX) < 1)
+                    #expect(abs(sidebar.minY - bounds.minY) < 1)
+                    #expect(abs(bounds.maxY - sidebar.maxY) < 1)
                     #expect(sidebar.contains(search))
                     #expect(search.maxY <= navigation.minY)
-                    #expect(header.minX >= sidebar.maxX + inset - 1)
+                    #expect(header.minX >= sidebar.maxX - 1)
+                    #expect(heading.contains(settings) && actions.maxX <= settings.minX)
                     #expect(header.contains(heading))
                     #expect(heading.contains(title))
                     #expect(heading.contains(icon))
@@ -519,40 +520,45 @@ struct PluginTests {
                     for region in [sidebar, search, navigation, header, heading, title, icon, actions, more, info, pluginToolbar, row] {
                         #expect(bounds.contains(region))
                     }
-                    #expect(window.toolbar === toolbar)
-                    #expect(window.titleVisibility == .visible)
+                    #expect(window.toolbar == nil)
+                    #expect(window.titleVisibility == .hidden)
                     #expect(window.titlebarSeparatorStyle == .none)
-                    #expect(!window.titlebarAppearsTransparent)
+                    #expect(window.titlebarAppearsTransparent)
                     #expect(window.isOpaque)
-                    let layoutRect = host.convert(window.contentLayoutRect, from: nil)
-                    #expect(layoutRect.insetBy(dx: -1, dy: -1).contains(bounds))
                     for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
                         let button = try #require(window.standardWindowButton(kind))
                         #expect(button === originalWindowButtons[index])
                         #expect(button.window === window)
                         let buttonFrame = host.convert(button.bounds, from: button)
-                        #expect(!bounds.intersects(buttonFrame))
+                        #expect(sidebar.contains(buttonFrame))
+                        #expect(!search.intersects(buttonFrame))
+                        #expect(!heading.intersects(buttonFrame))
                     }
-                    #expect(Self.hasDesktopSidebarMaterial(host) != NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
                 }
             }
         }
     }
 
-    @Test @MainActor func reducedTransparencyOmitsTheDesktopSidebarMaterial() {
+    @Test @MainActor func reducedTransparencyCoversTheSidebarBackdrop() throws {
         _ = NSApplication.shared
-        for reduced in [false, true] {
-            let host = NSHostingView(rootView: Text("插件导航")
-                .frame(width: 204, height: 300)
-                .modifier(PanelSidebarSurface(reduceTransparency: reduced)))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 204, height: 300),
-                                  styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            Self.settleLayout(host, window: window)
-            #expect(Self.hasDesktopSidebarMaterial(host) == !reduced)
-            window.close()
-        }
+        let host = NSHostingView(rootView: Color.clear.frame(width: 110, height: 80)
+            .modifier(PanelSidebarSurface(reduceTransparency: true))
+            .background(Color(nsColor: .magenta)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 110, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = host
+        Self.settleLayout(host, window: window)
+
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let sample = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2))
+        let pixel = try #require(sample.usingColorSpace(NSColorSpace.sRGB))
+        #expect(pixel.alphaComponent > 0.99)
+        #expect(abs(pixel.redComponent - pixel.greenComponent) < 0.10)
+        #expect(abs(pixel.blueComponent - pixel.greenComponent) < 0.10)
     }
 
     @MainActor private static func settleLayout(_ host: NSView, window: NSWindow) {
@@ -561,14 +567,6 @@ struct PluginTests {
             window.displayIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
-    }
-
-    @MainActor private static func hasDesktopSidebarMaterial(_ view: NSView) -> Bool {
-        if let effect = view as? NSVisualEffectView,
-           effect.material == .sidebar, effect.blendingMode == .behindWindow {
-            return true
-        }
-        return view.subviews.contains { hasDesktopSidebarMaterial($0) }
     }
 
     @MainActor private final class PanelBoundsObservation {

@@ -5,7 +5,7 @@ import SwiftUI
 package enum PanelLayout {
     package static let coordinateSpace = "panel.content"
     package static let sidebarWidth: CGFloat = 224
-    static let sidebarInset: CGFloat = 10
+    static let sidebarTopClearance: CGFloat = 54
     package static let contentInset: CGFloat = 28
     package static let contentVerticalInset: CGFloat = 16
     package static let rowInset: CGFloat = 18
@@ -108,13 +108,6 @@ final class PanelGalleryScroller: NSScroller {
         let radius = min(shape.width, shape.height) / 2
         NSColor.labelColor.withAlphaComponent(opacity).setFill()
         NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
-    }
-}
-
-struct PanelDivider: View {
-    package var body: some View {
-        Divider()
-            .padding(.horizontal, PanelLayout.contentInset)
     }
 }
 
@@ -392,37 +385,35 @@ struct PanelSidebarSurface: ViewModifier {
     let reduceTransparency: Bool
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 22)
-        Group {
-            if !reduceTransparency, #available(macOS 26, *) {
-                content.glassEffect(.regular, in: shape)
-            } else {
-                content
-            }
-        }
-        .background {
-            if reduceTransparency {
-                shape.fill(Color(nsColor: .controlBackgroundColor))
-            } else {
-                PanelSidebarMaterial()
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+        if reduceTransparency {
+            content.background(Color(nsColor: .controlBackgroundColor))
+        } else if #available(macOS 26, *) {
+            // Cut the glass at the column boundary before its rim can form an outline.
+            content.glassEffect(.clear, in: Rectangle().inset(by: -12)).clipped()
+        } else {
+            content.background(.regularMaterial)
         }
     }
 }
 
-private struct PanelSidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
-        return view
-    }
+struct PanelSettingsLink: View {
+    var iconOnly = false
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    var body: some View {
+        SettingsLink {
+            if iconOnly {
+                Image(systemName: "gearshape")
+            } else {
+                Label("设置", systemImage: "gearshape")
+            }
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("应用设置")
+        .help("应用设置（⌘,）")
+        .fixedSize()
+        .panelRegion("panel.settings")
+    }
 }
 
 struct PanelSearchField: View {

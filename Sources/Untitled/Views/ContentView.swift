@@ -6,7 +6,7 @@ package struct ContentView: View {
     @EnvironmentObject private var store: PluginStore
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var selection: String
     @StateObject private var marketplace = PluginMarketplaceNavigation()
@@ -21,9 +21,7 @@ package struct ContentView: View {
 
     package var body: some View {
         HStack(spacing: 0) {
-            sidebar
-                .padding(PanelLayout.sidebarInset)
-                .frame(width: PanelLayout.sidebarWidth)
+            sidebar.frame(width: PanelLayout.sidebarWidth)
             Group {
                 if let plugin = selectedPlugin {
                     PluginWorkspaceView(pluginID: plugin.id).id(plugin.id)
@@ -34,10 +32,11 @@ package struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 880, minHeight: 580)
-        .background(Color(nsColor: .windowBackgroundColor), ignoresSafeAreaEdges: [])
+        .background { windowBackdrop }
         .background { PanelTitlebarSeparator().allowsHitTesting(false).accessibilityHidden(true) }
         .panelRegion("panel.root")
         .coordinateSpace(name: PanelLayout.coordinateSpace)
+        .ignoresSafeArea(.container, edges: .top)
         .controlSize(.regular)
         .onAppear {
             let action = openWindow
@@ -73,12 +72,30 @@ package struct ContentView: View {
         }
     }
 
+    private var windowBackdrop: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            if !reduceTransparency {
+                let dark = colorScheme == .dark
+                RadialGradient(colors: [Color(red: 0.81, green: 0.38, blue: 0.37).opacity(dark ? 0.27 : 0.15), .clear],
+                               center: UnitPoint(x: 0.22, y: 0.04), startRadius: 0, endRadius: 440)
+                RadialGradient(colors: [Color(red: 0.37, green: 0.36, blue: 0.76).opacity(dark ? 0.24 : 0.13), .clear],
+                               center: UnitPoint(x: 0.17, y: 0.90), startRadius: 0, endRadius: 400)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: PanelLayout.sidebarTopClearance)
+                .contentShape(Rectangle())
+                .panelWindowDragArea()
+                .accessibilityHidden(true)
             PanelSearchField(text: $marketplace.search)
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 20)
+                .padding(.bottom, 12)
                 .panelRegion("store.sidebar.search")
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -87,7 +104,7 @@ package struct ContentView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
-                        .padding(.top, 22)
+                        .padding(.top, 14)
                         .padding(.bottom, 4)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(store.installed) { plugin in
@@ -153,10 +170,6 @@ package struct ContentView: View {
                     active ? Color.accentColor.opacity(0.13) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 9)
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(Color.primary.opacity(active ? 0.04 : 0), lineWidth: 1 / displayScale)
-                }
         }
         .buttonStyle(.plain)
         .help(title)

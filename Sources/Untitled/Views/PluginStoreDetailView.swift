@@ -9,6 +9,7 @@ struct PluginStoreDetailView: View {
     @ViewState private var loadError: String?
     @ViewState private var confirmUninstall = false
     let item: PluginStoreItem
+    var showsSettings = false
     let goBack: () -> Void
     let openPlugin: (String) -> Void
 
@@ -27,6 +28,7 @@ struct PluginStoreDetailView: View {
                 Link(destination: item.presentation.repository) {
                     Label("源码", systemImage: "arrow.up.right").foregroundStyle(.secondary)
                 }
+                if showsSettings { PanelSettingsLink() }
             }
             .font(.callout).padding(.horizontal, PanelLayout.contentInset).frame(height: 58)
 
@@ -76,8 +78,6 @@ struct PluginStoreDetailView: View {
                 Spacer()
             }
             .padding(.horizontal, PanelLayout.contentInset).padding(.bottom, 16)
-            PanelDivider()
-
             ScrollView {
                 Group {
                     if tab == "信息" { information }
