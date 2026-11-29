@@ -6,10 +6,8 @@ package struct ContentView: View {
     @EnvironmentObject private var store: PluginStore
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
     @ViewState private var selection: String
     @StateObject private var marketplace = PluginMarketplaceNavigation()
 
@@ -26,7 +24,6 @@ package struct ContentView: View {
             sidebar
                 .frame(width: PanelLayout.sidebarWidth)
             Divider()
-                .opacity(0.45)
             Group {
                 if let plugin = selectedPlugin {
                     PluginWorkspaceView(pluginID: plugin.id).id(plugin.id)
@@ -35,26 +32,11 @@ package struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background((selectedPlugin == nil ? PanelPalette.store(scheme) : PanelPalette.content(scheme)).opacity(contentBackgroundOpacity))
         }
         .frame(minWidth: 880, minHeight: 580)
-        .background {
-            if reduceTransparency {
-                PanelPalette.window(scheme)
-            } else {
-                ZStack {
-                    PanelWindowBackdrop()
-                    PanelPalette.window(scheme).opacity(0.96)
-                }
-            }
-        }
-        .background {
-            PanelWindowChromeAccessor()
-                .allowsHitTesting(false)
-        }
+        .background(Color(nsColor: .windowBackgroundColor), ignoresSafeAreaEdges: [])
         .panelRegion("panel.root")
         .coordinateSpace(name: PanelLayout.coordinateSpace)
-        .ignoresSafeArea(.container, edges: .top)
         .controlSize(.regular)
         .onAppear {
             let action = openWindow
@@ -92,13 +74,10 @@ package struct ContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Color.clear
-                .frame(height: PanelLayout.windowControlsHeight)
-                .contentShape(Rectangle())
-                .panelWindowDragArea()
-                .panelRegion("panel.windowControls")
             PanelSearchField(text: $marketplace.search, compact: true)
-                .padding(.horizontal, 16).padding(.bottom, 20)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
                 .panelRegion("store.sidebar.search")
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -131,23 +110,18 @@ package struct ContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
             }
-            SettingsLink {
-                Label("应用设置", systemImage: "gearshape")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
-            .help("应用设置（⌘,）")
-            .panelRegion("panel.settings")
+            .contentMargins(.bottom, 12, for: .scrollContent)
         }
         .frame(maxHeight: .infinity)
         .background {
-            LinearGradient(colors: [Color.indigo.opacity(scheme == .dark ? 0.16 : 0.07), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)
+            if reduceTransparency {
+                Color(nsColor: .controlBackgroundColor)
+            } else {
+                PanelSidebarMaterial()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
-        .panelNavigationSurface()
         .accessibilityElement(children: .contain)
         .panelRegion("panel.sidebar")
     }
@@ -195,10 +169,5 @@ package struct ContentView: View {
         .help(title)
         .accessibilityAddTraits(active ? .isSelected : [])
         .panelRegion("navigation.\(id)")
-    }
-
-    private var contentBackgroundOpacity: Double {
-        if reduceTransparency { return 1 }
-        return contrast == .increased ? 1 : 0.98
     }
 }

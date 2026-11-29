@@ -708,7 +708,7 @@ struct CaptureTests {
         let bounds = Bounds()
         let measured = PluginWorkspaceView(pluginID: manifest.id)
             .environmentObject(store)
-            .background(PanelPalette.content(.dark))
+            .background(Color(nsColor: .windowBackgroundColor))
             .coordinateSpace(name: PanelLayout.coordinateSpace)
             .onPreferenceChange(PanelLayoutBoundsKey.self) { value in
                 MainActor.assumeIsolated { bounds.frames = value }
