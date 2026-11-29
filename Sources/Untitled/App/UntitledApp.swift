@@ -37,7 +37,7 @@ struct UntitledApp: App {
                         .accessibilityIdentifier("panel.settings")
                     }
                 }
-                .toolbarBackground(.visible, for: .windowToolbar)
+                .toolbarBackground(.hidden, for: .windowToolbar)
                 .onAppear { [store, appDelegate] in
                     appDelegate.prepareForQuit = { [weak store] in await store?.prepareForQuit() ?? true }
                     appDelegate.showMainWindow = { [weak store] in store?.showMainWindow() }

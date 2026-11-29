@@ -488,10 +488,14 @@ struct PluginTests {
                     let row = try #require(frames["command.\(command.id.uuidString)"])
                     #expect(abs(bounds.width - host.bounds.width) < 1)
                     #expect(abs(bounds.height - host.bounds.height) < 1)
-                    #expect(abs(sidebar.width - 224) < 1)
+                    let inset = PanelLayout.sidebarInset
+                    #expect(abs(sidebar.width - (PanelLayout.sidebarWidth - 2 * inset)) < 1)
+                    #expect(abs(sidebar.minX - bounds.minX - inset) < 1)
+                    #expect(abs(sidebar.minY - bounds.minY - inset) < 1)
+                    #expect(abs(bounds.maxY - sidebar.maxY - inset) < 1)
                     #expect(sidebar.contains(search))
                     #expect(search.maxY <= navigation.minY)
-                    #expect(header.minX >= sidebar.maxX)
+                    #expect(header.minX >= sidebar.maxX + inset - 1)
                     #expect(header.contains(heading))
                     #expect(heading.contains(title))
                     #expect(heading.contains(icon))
@@ -517,6 +521,7 @@ struct PluginTests {
                     }
                     #expect(window.toolbar === toolbar)
                     #expect(window.titleVisibility == .visible)
+                    #expect(window.titlebarSeparatorStyle == .none)
                     #expect(!window.titlebarAppearsTransparent)
                     #expect(window.isOpaque)
                     let layoutRect = host.convert(window.contentLayoutRect, from: nil)
@@ -528,9 +533,25 @@ struct PluginTests {
                         let buttonFrame = host.convert(button.bounds, from: button)
                         #expect(!bounds.intersects(buttonFrame))
                     }
-                    #expect(Self.hasSidebarMaterial(host) != NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+                    #expect(Self.hasDesktopSidebarMaterial(host) != NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
                 }
             }
+        }
+    }
+
+    @Test @MainActor func reducedTransparencyOmitsTheDesktopSidebarMaterial() {
+        _ = NSApplication.shared
+        for reduced in [false, true] {
+            let host = NSHostingView(rootView: Text("插件导航")
+                .frame(width: 204, height: 300)
+                .modifier(PanelSidebarSurface(reduceTransparency: reduced)))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 204, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            Self.settleLayout(host, window: window)
+            #expect(Self.hasDesktopSidebarMaterial(host) == !reduced)
+            window.close()
         }
     }
 
@@ -542,12 +563,12 @@ struct PluginTests {
         }
     }
 
-    @MainActor private static func hasSidebarMaterial(_ view: NSView) -> Bool {
+    @MainActor private static func hasDesktopSidebarMaterial(_ view: NSView) -> Bool {
         if let effect = view as? NSVisualEffectView,
-           effect.material == .sidebar, effect.blendingMode == .withinWindow {
+           effect.material == .sidebar, effect.blendingMode == .behindWindow {
             return true
         }
-        return view.subviews.contains { hasSidebarMaterial($0) }
+        return view.subviews.contains { hasDesktopSidebarMaterial($0) }
     }
 
     @MainActor private final class PanelBoundsObservation {

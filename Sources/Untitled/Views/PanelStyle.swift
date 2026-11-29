@@ -5,6 +5,7 @@ import SwiftUI
 package enum PanelLayout {
     package static let coordinateSpace = "panel.content"
     package static let sidebarWidth: CGFloat = 224
+    static let sidebarInset: CGFloat = 10
     package static let contentInset: CGFloat = 28
     package static let contentVerticalInset: CGFloat = 16
     package static let rowInset: CGFloat = 18
@@ -372,11 +373,51 @@ struct PanelLayoutBoundsKey: PreferenceKey {
 }
 #endif
 
-struct PanelSidebarMaterial: NSViewRepresentable {
+struct PanelTitlebarSeparator: NSViewRepresentable {
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.window?.titlebarSeparatorStyle = .none
+    }
+
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.titlebarSeparatorStyle = .none
+        }
+    }
+}
+
+struct PanelSidebarSurface: ViewModifier {
+    let reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22)
+        Group {
+            if !reduceTransparency, #available(macOS 26, *) {
+                content.glassEffect(.regular, in: shape)
+            } else {
+                content
+            }
+        }
+        .background {
+            if reduceTransparency {
+                shape.fill(Color(nsColor: .controlBackgroundColor))
+            } else {
+                PanelSidebarMaterial()
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+private struct PanelSidebarMaterial: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .sidebar
-        view.blendingMode = .withinWindow
+        view.blendingMode = .behindWindow
         view.state = .followsWindowActiveState
         return view
     }
@@ -386,7 +427,6 @@ struct PanelSidebarMaterial: NSViewRepresentable {
 
 struct PanelSearchField: View {
     @Binding var text: String
-    var compact = false
 
     package var body: some View {
         HStack(spacing: 8) {
@@ -404,25 +444,8 @@ struct PanelSearchField: View {
             }
         }
         .padding(.horizontal, 12)
-        .font(.system(size: compact ? 12 : 13))
-        .frame(height: compact ? 30 : 36)
-        .modifier(PanelSearchSurface(compact: compact))
-    }
-}
-
-private struct PanelSearchSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    var compact: Bool
-
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if !reduceTransparency, #available(macOS 26, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: compact ? 15 : 10))
-        } else {
-            content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
-        }
-        #else
-        content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
-        #endif
+        .font(.system(size: 12))
+        .frame(height: 30)
+        .background(Color.primary.opacity(0.08), in: Capsule())
     }
 }

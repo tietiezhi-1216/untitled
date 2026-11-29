@@ -107,9 +107,8 @@ struct PluginStoreView: View {
                 .foregroundStyle(Color.accentColor).font(.system(size: 13, weight: .medium))
                 .fixedSize().panelRegion("store.filter")
             }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 18)
+            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 20).padding(.bottom, 26)
             .panelRegion("panel.header")
-            PanelDivider().padding(.bottom, 28)
 
             if let error = store.catalogError {
                 HStack(spacing: 12) {

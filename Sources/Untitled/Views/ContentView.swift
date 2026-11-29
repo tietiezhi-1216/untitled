@@ -22,8 +22,8 @@ package struct ContentView: View {
     package var body: some View {
         HStack(spacing: 0) {
             sidebar
+                .padding(PanelLayout.sidebarInset)
                 .frame(width: PanelLayout.sidebarWidth)
-            Divider()
             Group {
                 if let plugin = selectedPlugin {
                     PluginWorkspaceView(pluginID: plugin.id).id(plugin.id)
@@ -35,6 +35,7 @@ package struct ContentView: View {
         }
         .frame(minWidth: 880, minHeight: 580)
         .background(Color(nsColor: .windowBackgroundColor), ignoresSafeAreaEdges: [])
+        .background { PanelTitlebarSeparator().allowsHitTesting(false).accessibilityHidden(true) }
         .panelRegion("panel.root")
         .coordinateSpace(name: PanelLayout.coordinateSpace)
         .controlSize(.regular)
@@ -74,7 +75,7 @@ package struct ContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PanelSearchField(text: $marketplace.search, compact: true)
+            PanelSearchField(text: $marketplace.search)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 20)
@@ -112,16 +113,8 @@ package struct ContentView: View {
             }
             .contentMargins(.bottom, 12, for: .scrollContent)
         }
-        .frame(maxHeight: .infinity)
-        .background {
-            if reduceTransparency {
-                Color(nsColor: .controlBackgroundColor)
-            } else {
-                PanelSidebarMaterial()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(PanelSidebarSurface(reduceTransparency: reduceTransparency))
         .accessibilityElement(children: .contain)
         .panelRegion("panel.sidebar")
     }
