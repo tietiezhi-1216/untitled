@@ -154,6 +154,24 @@ class ReleasePlanTests(GitFixture):
 
 
 class ReleaseAssetsTests(unittest.TestCase):
+    def test_github_tag_lookup_matches_exact_ref_and_peels_annotated_tag(self):
+        repository = "fixture/untitled"
+        tag = "v1.0.0"
+        annotation = "b" * 40
+        nearby = {"ref": "refs/tags/v1.0.01", "object": {"type": "commit", "sha": "c" * 40}}
+        exact = {"ref": f"refs/tags/{tag}", "object": {"type": "tag", "sha": annotation}}
+        matching_refs = ("gh", "api", f"repos/{repository}/git/matching-refs/tags/{tag}")
+        with patch.object(release_assets, "command", return_value=json.dumps([nearby])) as api:
+            self.assertIsNone(release_assets.tag_source(repository, tag))
+            api.assert_called_once_with(*matching_refs)
+        with patch.object(release_assets, "command", side_effect=[
+            json.dumps([nearby, exact]), json.dumps({"object": {"type": "commit", "sha": SOURCE}}),
+        ]) as api:
+            self.assertEqual(release_assets.tag_source(repository, tag), SOURCE)
+            self.assertEqual([call.args for call in api.call_args_list], [
+                matching_refs, ("gh", "api", f"repos/{repository}/git/tags/{annotation}"),
+            ])
+
     def test_plugin_release_draft_upload_publish_and_public_download(self):
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
@@ -174,16 +192,16 @@ class ReleaseAssetsTests(unittest.TestCase):
             "assets": [{"name": "Untitled-macOS-arm64-v1.0.0.zip", "state": "uploaded"}],
         }
         public_url = f"https://github.com/{repository}/releases/tag/{tag}"
-        assets, remote_refs, writes = {}, {}, []
+        assets, remote_refs, writes = {}, [], []
         draft = {"tag_name": tag, "draft": True, "prerelease": False, "published_at": None,
                  "body": "", "html_url": public_url, "assets": []}
 
         def api(*args):
-            if args[:2] == ("git", "ls-remote"):
-                return remote_refs.get(args[-2], "")
+            if args == ("gh", "api", f"repos/{repository}/git/matching-refs/tags/{tag}"):
+                return json.dumps(remote_refs)
             if args[:4] == ("gh", "api", "--method", "POST"):
                 writes.append("tag")
-                remote_refs[f"refs/tags/{tag}"] = f"{SOURCE}\trefs/tags/{tag}"
+                remote_refs.append({"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": SOURCE}})
             elif args[:3] == ("gh", "release", "create"):
                 self.assertIn("--verify-tag", args)
                 self.assertIn("--draft", args)
@@ -229,11 +247,12 @@ class ReleaseAssetsTests(unittest.TestCase):
                 patch.object(release_assets, "is_ancestor", side_effect=lambda candidate, _: candidate == baseline), \
                 patch.object(release_assets, "require_main", return_value=baseline):
             with self.assertRaisesRegex(ValueError, "published baseline v1.0.0"):
-                release_assets.require_host_baseline(published, SOURCE, "1.0.1", "")
-            release_assets.require_host_baseline(published, SOURCE, "1.0.1", f"v1.0.0:{baseline}")
+                release_assets.require_host_baseline("fixture/untitled", published, SOURCE, "1.0.1", "")
+            release_assets.require_host_baseline("fixture/untitled", published, SOURCE, "1.0.1", f"v1.0.0:{baseline}")
 
 
     def test_only_recorded_preview_can_use_its_older_public_baseline(self):
+        repository = "fixture/untitled"
         releases = [
             {"tag_name": tag, "draft": False,
              "assets": [{"name": f"Untitled-macOS-arm64-{tag}.zip", "state": "uploaded"}]}
@@ -245,11 +264,13 @@ class ReleaseAssetsTests(unittest.TestCase):
             for channel, record in [("preview", {}), ("stable", approval)]:
                 with self.subTest(channel=channel, record=record):
                     with self.assertRaisesRegex(ValueError, "already at v1.0.2"):
-                        release_assets.require_host_release_baseline(releases, SOURCE, "1.0.1", "", channel, record)
+                        release_assets.require_host_release_baseline(
+                            repository, releases, SOURCE, "1.0.1", "", channel, record)
             with self.assertRaisesRegex(ValueError, "has no public host ZIP"):
-                release_assets.require_host_release_baseline(releases[1:], SOURCE, "1.0.1", "", "preview", approval)
-            release_assets.require_host_release_baseline(releases, SOURCE, "1.0.1", "", "preview", approval)
-            tag_source.assert_called_once_with("v1.0.0")
+                release_assets.require_host_release_baseline(
+                    repository, releases[1:], SOURCE, "1.0.1", "", "preview", approval)
+            release_assets.require_host_release_baseline(repository, releases, SOURCE, "1.0.1", "", "preview", approval)
+            tag_source.assert_called_once_with(repository, "v1.0.0")
 
 
 class LocalFinishTests(GitFixture):

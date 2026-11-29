@@ -23,12 +23,19 @@ def release_list(repository):
     return [release for page in pages for release in page]
 
 
-def tag_source(tag):
+def tag_source(repository, tag):
     ref = f"refs/tags/{tag}"
-    refs = dict(line.split("\t")[::-1] for line in command(
-        "git", "ls-remote", "--tags", "origin", ref, ref + "^{}"
-    ).splitlines())
-    return refs.get(ref + "^{}", refs.get(ref))
+    # Use the job's GitHub API credentials without persisting checkout credentials.
+    refs = json.loads(command("gh", "api", f"repos/{repository}/git/matching-refs/tags/{tag}"))
+    target = next((item["object"] for item in refs if item["ref"] == ref), None)
+    if target is None:
+        return None
+    while target["type"] == "tag":
+        annotated = json.loads(command("gh", "api", f"repos/{repository}/git/tags/{target['sha']}"))
+        target = annotated["object"]
+    if target["type"] != "commit" or not SHA.fullmatch(target["sha"]):
+        raise ValueError(f"Release tag {tag} does not point to a commit")
+    return target["sha"]
 
 
 def archive_pattern(slug, version):
@@ -50,14 +57,14 @@ def published_hosts(releases):
     return hosts
 
 
-def require_host_baseline(releases, source, version, adopted):
+def require_host_baseline(repository, releases, source, version, adopted):
     latest = max(published_hosts(releases), default=None)
     if latest is None:
         return
     published, tag = latest
     if published >= version_number(version):
         raise ValueError(f"The published host is already at {tag}; increase the host version")
-    baseline = tag_source(tag)
+    baseline = tag_source(repository, tag)
     if baseline and is_ancestor(baseline, source):
         return
     prefix, _, commit = adopted.partition(":")
@@ -67,15 +74,15 @@ def require_host_baseline(releases, source, version, adopted):
                      "Integrate that release's features into main and record the reviewed baseline.")
 
 
-def require_host_release_baseline(releases, source, version, adopted, channel, approval):
+def require_host_release_baseline(repository, releases, source, version, adopted, channel, approval):
     if channel == "preview" and approval.get("allow_older_preview") is True:
         tag = approval["baseline"]
         baseline_releases = [release for release in releases if release["tag_name"] == tag]
         if not published_hosts(baseline_releases):
             raise ValueError(f"The approved historical baseline {tag} has no public host ZIP")
-        require_host_baseline(baseline_releases, source, version, "")
+        require_host_baseline(repository, baseline_releases, source, version, "")
         return
-    require_host_baseline(releases, source, version, adopted)
+    require_host_baseline(repository, releases, source, version, adopted)
 
 
 def is_ancestor(ancestor, source):
@@ -123,7 +130,7 @@ def verify_files(archive, checksum, slug, version):
 def verify_public(repository, source, tag, release):
     if release is None or release["draft"] or not release["published_at"]:
         return None
-    if tag_source(tag) != source:
+    if tag_source(repository, tag) != source:
         raise ValueError(f"Tag {tag} does not identify the expected source {source}")
     slug, version = TAG.fullmatch(tag).groups()
     assets = [asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"]
@@ -168,7 +175,7 @@ def publish(repository, source, tag, releases, release, directory, channel, mini
             raise ValueError(f"{tag} requires a publicly released Untitled {minimum} or later")
         require_plugin_version(releases, slug, version)
     else:
-        require_host_release_baseline(releases, source, version, adopted, channel, approval)
+        require_host_release_baseline(repository, releases, source, version, adopted, channel, approval)
 
     archives = [path for path in directory.glob("*.zip") if archive_pattern(slug, version).fullmatch(path.name)]
     if len(archives) != 1:
@@ -198,7 +205,7 @@ def publish(repository, source, tag, releases, release, directory, channel, mini
             checksum.write_text(f"{sha256(archive)}  {archive.name}\n", encoding="utf-8")
         verify_files(archive, checksum, slug, version)
 
-        previous_tag = tag_source(tag)
+        previous_tag = tag_source(repository, tag)
         if previous_tag is None:
             command("gh", "api", "--method", "POST", f"repos/{repository}/git/refs",
                     "-f", f"ref=refs/tags/{tag}", "-f", f"sha={source}")
@@ -261,10 +268,10 @@ def main():
                 raise ValueError("Use a host tag for this check")
             approval = require_publish_source(args.source, args.tag, args.source_policy)
             if release and not release["draft"]:
-                if tag_source(args.tag) != args.source or release["prerelease"] != (args.channel == "preview"):
+                if tag_source(args.repo, args.tag) != args.source or release["prerelease"] != (args.channel == "preview"):
                     raise ValueError("Published host tag has a different source or channel")
             else:
-                require_host_release_baseline(releases, args.source, version, adopted, args.channel, approval)
+                require_host_release_baseline(args.repo, releases, args.source, version, adopted, args.channel, approval)
             return
         if args.mode == "publish":
             if args.directory is None or (slug and not args.minimum):
