@@ -115,6 +115,95 @@ import UntitledPluginSDK
         #expect(fixture.link.stops == 1)
     }
 
+    @Test @MainActor func firmwareVoiceRequestOpensOnlyOneStreamAndDoesNotReopenAfterRelease() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        try fixture.connect()
+        let link = fixture.link
+        let controller = fixture.controller
+        let requestedStart = Data([0x04, 0, 2, 0])
+
+        link.emit(.control(requestedStart))
+        #expect(!controller.isTalking)
+        #expect(link.writes.last == XiaomiRemoteVoice.close(stream: 0))
+        link.emit(.control(Data([0x08])))
+        link.emit(.control(Data([0x08])))
+        #expect(controller.voiceStatus == .opening)
+        #expect(link.writes.filter { $0 == Data([0x0C, 0]) }.count == 1)
+        link.emit(.control(requestedStart))
+        link.emit(.audio(Data(repeating: 0x77, count: 120)))
+        #expect(controller.isTalking && controller.level > 0 && controller.didReceiveVoice)
+
+        link.emit(.control(Data([0x00, 0x02])))
+        #expect(!controller.isTalking && controller.didReceiveVoice)
+        link.emit(.control(requestedStart))
+        #expect(!controller.isTalking)
+        #expect(link.writes.last == XiaomiRemoteVoice.close(stream: 0))
+    }
+
+    @Test @MainActor func onlyExplicitMappingCapturesTheRemoteAndConfigurationSurvivesDisconnect() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let controls = fixture.controller.controls
+        let input = fixture.remoteInput
+        let output = fixture.remoteKeys
+        try controls.setBinding(.init(action: .mute), button: .back, gesture: .tap)
+        try controls.setBinding(.init(action: .playPause), button: .confirm, gesture: .doubleTap)
+        try fixture.connect()
+        #expect(input.starts == 0)
+        try controls.setMappingEnabled(true)
+        #expect(input.starts == 1 && controls.inputState == .active)
+
+        input.emit([.back])
+        #expect(controls.pressed == [.back] && output.actions == [.mute])
+        input.emit([])
+        input.emit([.confirm])
+        input.emit([])
+        #expect(output.actions == [.mute])
+        input.emit([.confirm])
+        input.emit([])
+        #expect(output.actions == [.mute, .playPause])
+        fixture.controller.stop()
+        #expect(controls.inputState == .off && controls.pressed.isEmpty)
+        input.emit([.back])
+        #expect(output.actions == [.mute, .playPause])
+
+        let path = fixture.store.pluginPreferencesDirectory.appendingPathComponent(fixture.manifest.id + ".remote-controls.json")
+        let stored = try JSONDecoder().decode(XiaomiRemotePreferences.self, from: Data(contentsOf: path))
+        #expect(stored.mappingEnabled && stored[.back][.tap].action == .mute)
+    }
+
+    @Test @MainActor func remoteReleaseAndDisconnectReleaseTheConfiguredVoiceModifier() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        try fixture.connect()
+        try fixture.controller.controls.setMappingEnabled(true)
+        try fixture.controller.controls.setVoiceShortcut(.rightOption)
+
+        fixture.remoteInput.emit([.voice])
+        fixture.link.emit(.control(Data([0x08])))
+        fixture.link.emit(.control(Data([0x04, 0, 2, 0])))
+        fixture.link.emit(.audio(Fixture.frame))
+        #expect(fixture.remoteKeys.pressed == [.rightOption])
+        fixture.remoteInput.emit([])
+        #expect(fixture.link.writes.last == XiaomiRemoteVoice.close(stream: 0))
+        #expect(!fixture.controller.isTalking)
+        try await wait { fixture.remoteKeys.released == [.rightOption] }
+
+        fixture.link.emit(.control(Fixture.hold))
+        #expect(fixture.remoteKeys.pressed == [.rightOption, .rightOption])
+        fixture.controller.stop()
+        #expect(fixture.remoteKeys.released == [.rightOption, .rightOption])
+    }
+
+    @Test func remoteReportUsesOnlyTheDocumentedKeyboardCollection() {
+        let payload: [UInt8] = [1, 0x28, 0, 0x3E, 0, 0, 0]
+        #expect(payload.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 1, data: $0) } == [.confirm, .voice])
+        #expect(payload.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 2, data: $0) } == nil)
+        let released = Array(repeating: UInt8(0), count: 6)
+        #expect(released.withUnsafeBufferPointer { XiaomiRemoteButton.buttons(reportID: 1, data: $0) } == [])
+    }
+
     @Test @MainActor func firstPairingWaitsForTheUserAndThenNegotiatesVoice() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -301,7 +390,8 @@ import UntitledPluginSDK
         #expect(upgraded.manifest.id == "com.untitled.wireless-microphone")
         #expect(upgraded.manifest.version == fixture.manifest.version)
         #expect(upgraded.commands == [command])
-        #expect(upgraded.manifest.permissions?.map(\.id) == [.bluetooth])
+        #expect(upgraded.manifest.permissions?.map(\.id) == [.bluetooth, .inputMonitoring, .accessibility])
+        #expect(upgraded.manifest.permissions?.dropFirst().allSatisfy(\.isOptional) == true)
         #expect(fixture.link.discoveries == 0)
         try fixture.connect()
         fixture.store.uninstall(fixture.manifest.id)
@@ -330,13 +420,16 @@ import UntitledPluginSDK
         let store: PluginStore
         let controller: WirelessMicrophoneController
         let runtime: WirelessMicrophonePluginRuntime
+        let remoteInput = TestRemoteInput()
+        let remoteKeys = TestRemoteKeys()
 
         init(installLegacy: Bool = false) throws {
             let data = try Data(contentsOf: URL(fileURLWithPath: "Plugins/wireless-microphone/manifest.json"))
             manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
             let link = self.link, output = self.output
+            let input = remoteInput, keys = remoteKeys
             store = PluginStore(directory: directory, permissions: driver.center(), wirelessMicrophoneFactory: {
-                WirelessMicrophoneController(link: link, output: output)
+                WirelessMicrophoneController(link: link, output: output, controls: .init(input: input, output: keys))
             })
             if installLegacy {
                 var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -368,6 +461,26 @@ import UntitledPluginSDK
         }
     }
 
+    @MainActor private final class TestRemoteInput: XiaomiRemoteInput {
+        var onButtons: ((Set<XiaomiRemoteButton>) -> Void)?
+        var onState: ((XiaomiRemoteInputState) -> Void)?
+        var starts = 0
+
+        func start() { starts += 1; onState?(.active) }
+        func stop() { onState?(.off) }
+        func emit(_ buttons: Set<XiaomiRemoteButton>) { onButtons?(buttons) }
+    }
+
+    @MainActor private final class TestRemoteKeys: XiaomiRemoteKeyOutput {
+        var actions: [XiaomiButtonAction] = []
+        var pressed: [XiaomiVoiceShortcut] = []
+        var released: [XiaomiVoiceShortcut] = []
+
+        func perform(_ binding: XiaomiButtonBinding, for button: XiaomiRemoteButton) { actions.append(binding.action) }
+        func pressVoiceShortcut(_ shortcut: XiaomiVoiceShortcut) -> Bool { pressed.append(shortcut); return true }
+        func releaseVoiceShortcut(_ shortcut: XiaomiVoiceShortcut) { released.append(shortcut) }
+    }
+
     @MainActor private final class TestPermissions {
         var state: HostPermissionStatus = .authorized
         func center() -> HostPermissionCenter {
@@ -375,6 +488,10 @@ import UntitledPluginSDK
                 .init(descriptor: .init(id: .bluetooth, title: "Bluetooth", summary: "", symbol: "link"),
                       status: { [self] in state }, request: {}, openSettings: {}),
                 .init(descriptor: .init(id: .microphone, title: "Microphone", summary: "", symbol: "mic"),
+                      status: { .authorized }, request: {}, openSettings: {}),
+                .init(descriptor: .init(id: .inputMonitoring, title: "Input", summary: "", symbol: "keyboard"),
+                      status: { .authorized }, request: {}, openSettings: {}),
+                .init(descriptor: .init(id: .accessibility, title: "Accessibility", summary: "", symbol: "accessibility"),
                       status: { .authorized }, request: {}, openSettings: {}),
             ])
         }

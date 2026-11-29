@@ -18,7 +18,11 @@ import UntitledPluginSDK
     @Published private(set) var issue: String?
     @Published private(set) var outputIssue: String?
     @Published private(set) var inputName: String?
-    @Published private(set) var isTalking = false
+    enum VoiceStatus { case idle, opening, receiving }
+
+    @Published private(set) var voiceStatus: VoiceStatus = .idle
+    @Published private(set) var didReceiveVoice = false
+    var isTalking: Bool { voiceStatus == .receiving }
     @Published private(set) var level: Double = 0
 
     var isRunning: Bool { connection != .idle }
@@ -29,9 +33,11 @@ import UntitledPluginSDK
         return NSWorkspace.shared.open(url)
     }
 
+    let controls: XiaomiRemoteControls
     private let link: any XiaomiRemoteLink
     private let output: any WirelessMicrophoneAudio
     private var connectionDeadline: Task<Void, Never>?
+    private var voiceOpenDeadline: Task<Void, Never>?
     private var voiceWatchdog: Task<Void, Never>?
     private var drainTask: Task<Void, Never>?
     private var lifecycle: [AnyCancellable] = []
@@ -44,10 +50,14 @@ import UntitledPluginSDK
     private var peak = 0
     private var shouldFeed = false
 
-    init(link: any XiaomiRemoteLink = XiaomiRemoteBluetooth(), output: any WirelessMicrophoneAudio = CoreAudioWirelessMicrophone()) {
+    init(link: any XiaomiRemoteLink = XiaomiRemoteBluetooth(),
+         output: any WirelessMicrophoneAudio = CoreAudioWirelessMicrophone(),
+         controls: XiaomiRemoteControls = .init()) {
         self.link = link
         self.output = output
+        self.controls = controls
         link.onEvent = { [weak self] event in self?.receive(event) }
+        controls.onVoiceRelease = { [weak self] in self?.releaseRequestedVoice() }
     }
 
     func discover() throws {
@@ -138,9 +148,11 @@ import UntitledPluginSDK
         connectionDeadline = nil
         closeRemoteStream()
         endVoice(drain: false)
+        controls.setConnected(false)
         link.stop()
         lifecycle.removeAll()
         frameBytes = nil
+        didReceiveVoice = false
         devices = []
         pairingCode = nil
         systemPairingRemote = nil
@@ -214,16 +226,26 @@ import UntitledPluginSDK
             connectionDeadline = nil
             frameBytes = size
             connection = .connected(name)
+            controls.setConnected(true)
             refreshAudioDevice()
         case .incompatibleCapabilities:
             if case .connecting = connection { stop(reason: "遥控器语音格式不兼容。请使用小米蓝牙遥控器 2 或 2 Pro。") }
+        case .requestOpen:
+            openRequestedVoice()
+        case .openRejected:
+            guard voiceStatus == .opening else { return }
+            endVoice(drain: false)
+            issue = "遥控器没有接受语音键的开麦请求。请松开语音键再试。"
         case .start(let reason, let codec, let stream):
             guard case .connected = connection, let frameBytes, streamID != stream else { return }
-            // A remote-initiated hold starts with reason 0x03. Never open the mic from the Mac.
-            guard reason == 0x03, codec == XiaomiRemoteVoice.codec16k, (1...0x80).contains(stream) else {
+            let isHold = reason == 0x03 && (1...0x80).contains(stream)
+            let isRequested = reason == 0x00 && stream == XiaomiRemoteVoice.requestedStream && voiceStatus == .opening
+            guard codec == XiaomiRemoteVoice.codec16k, isHold || isRequested else {
                 try? link.send(XiaomiRemoteVoice.close(stream: stream))
-                endVoice(drain: false)
-                issue = "遥控器未进入按住说话模式。请重新连接后再试。"
+                if streamID == nil {
+                    endVoice(drain: false)
+                    issue = "遥控器未进入按住说话模式。请松开语音键再试。"
+                }
                 return
             }
             beginVoice(stream: stream, frameBytes: frameBytes)
@@ -243,11 +265,34 @@ import UntitledPluginSDK
         }
     }
 
+    private func openRequestedVoice() {
+        guard case .connected = connection, voiceStatus == .idle, frameBytes != nil else { return }
+        do { try link.send(XiaomiRemoteVoice.open) }
+        catch { issue = error.localizedDescription; return }
+
+        // Answer one request sent by the remote's voice key. A late response cannot open another session.
+        issue = nil
+        voiceStatus = .opening
+        voiceOpenDeadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) }
+            catch { return }
+            guard let self, self.voiceStatus == .opening else { return }
+            self.interruptVoice("已收到语音键，遥控器未开始发送音频。请松开再试。")
+        }
+    }
+
+    private func releaseRequestedVoice() {
+        guard voiceStatus == .opening || streamID == XiaomiRemoteVoice.requestedStream else { return }
+        closeRemoteStream()
+        endVoice(drain: true)
+    }
+
     private func beginVoice(stream: UInt8, frameBytes: Int) {
         let sync = initialSync
         endVoice(drain: true)
         drainTask?.cancel()
         drainTask = nil
+        controls.releaseVoiceShortcut()
         let now = ContinuousClock.now
         var decoder = XiaomiVoiceDecoder(frameBytes: frameBytes)
         if let sync, now - sync.time < .seconds(1) {
@@ -260,14 +305,16 @@ import UntitledPluginSDK
         issue = nil
         refreshAudioDevice()
         shouldFeed = inputName != nil
-        if !shouldFeed { output.stop() }
-        isTalking = true
+        if shouldFeed { controls.pressVoiceShortcut() }
+        else { output.stop() }
+        voiceStatus = .receiving
 
         voiceWatchdog = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(500)) }
                 catch { return }
                 guard let self, let lastPacket = self.lastPacket else { return }
+                self.controls.validateHeldVoiceShortcut()
                 let tick = ContinuousClock.now
                 if tick - lastPacket >= .seconds(2) || tick - now >= .seconds(65) {
                     self.interruptVoice("语音已停止。请松开并重新按住遥控器语音键。")
@@ -281,6 +328,7 @@ import UntitledPluginSDK
         guard streamID != nil, !data.isEmpty, data.count <= 512 else { return }
         lastPacket = .now
         guard let samples = decoder?.append(data), !samples.isEmpty else { return }
+        if !didReceiveVoice { didReceiveVoice = true }
         for sample in samples { peak = max(peak, abs(Int(sample))) }
         let now = ContinuousClock.now
         if lastLevel.map({ now - $0 >= .milliseconds(100) }) ?? true {
@@ -295,6 +343,7 @@ import UntitledPluginSDK
         } catch {
             shouldFeed = false
             output.stop()
+            controls.releaseVoiceShortcut()
             outputIssue = error.localizedDescription
         }
     }
@@ -306,11 +355,14 @@ import UntitledPluginSDK
     }
 
     private func closeRemoteStream() {
-        if let streamID { try? link.send(XiaomiRemoteVoice.close(stream: streamID)) }
+        let stream = streamID ?? (voiceStatus == .opening ? XiaomiRemoteVoice.requestedStream : nil)
+        if let stream { try? link.send(XiaomiRemoteVoice.close(stream: stream)) }
     }
 
     private func endVoice(drain: Bool) {
-        let wasTalking = streamID != nil
+        voiceOpenDeadline?.cancel()
+        voiceOpenDeadline = nil
+        if voiceStatus != .idle { voiceStatus = .idle }
         voiceWatchdog?.cancel()
         voiceWatchdog = nil
         streamID = nil
@@ -320,10 +372,7 @@ import UntitledPluginSDK
         lastLevel = nil
         peak = 0
         shouldFeed = false
-        if wasTalking {
-            isTalking = false
-            level = 0
-        }
+        if level != 0 { level = 0 }
         if drain, output.hasQueuedAudio {
             // A short utterance can still have its entire PCM payload in the playback queue at release.
             guard drainTask == nil else { return }
@@ -331,12 +380,14 @@ import UntitledPluginSDK
                 do { try await Task.sleep(for: .milliseconds(260)) }
                 catch { return }
                 self?.output.stop()
+                self?.controls.releaseVoiceShortcut()
                 self?.drainTask = nil
             }
         } else {
             drainTask?.cancel()
             drainTask = nil
             output.stop()
+            controls.releaseVoiceShortcut()
         }
     }
 

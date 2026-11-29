@@ -9,9 +9,12 @@ struct WirelessMicrophonePluginUIProvider: PluginUIProvider {
 
     @MainActor func register(in registry: PluginUIRegistry) {
         registry.component("wirelessMicrophone.dashboard", requiredActions: [.shareWirelessMicrophone]) { context in
-            AnyView(WirelessMicrophoneView(controller: runtime.controller(for: context.pluginID, in: context.store),
-                                          isEnabled: context.plugin?.isEnabled == true,
-                                          needsUpgrade: !Self.declaresBluetooth(context)) {
+            let controller = runtime.controller(for: context.pluginID, in: context.store)
+            let declared = Set((context.plugin?.manifest.permissions ?? []).map(\.id))
+            return AnyView(WirelessMicrophoneView(controller: controller, controls: controller.controls,
+                                                isEnabled: context.plugin?.isEnabled == true,
+                                                needsUpgrade: !Self.declaresBluetooth(context),
+                                                canEnableMapping: declared.isSuperset(of: [.inputMonitoring, .accessibility])) {
                 context.store.handleExecutionError($0)
             })
         }
@@ -33,10 +36,13 @@ struct WirelessMicrophonePluginUIProvider: PluginUIProvider {
 
 private struct WirelessMicrophoneView: View {
     @ObservedObject var controller: WirelessMicrophoneController
+    @ObservedObject var controls: XiaomiRemoteControls
     let isEnabled: Bool
     let needsUpgrade: Bool
+    let canEnableMapping: Bool
     let reportError: (Error) -> Void
     @State private var copiedInstallCommand = false
+    @State private var selectedButton = XiaomiRemoteButton.confirm
 
     var body: some View {
         ScrollView {
@@ -46,7 +52,7 @@ private struct WirelessMicrophoneView: View {
                         .font(.callout)
                 } else {
                     connection
-                    voice
+                    remoteWorkspace
                 }
             }
             .padding(.bottom, 12)
@@ -129,11 +135,53 @@ private struct WirelessMicrophoneView: View {
         }
     }
 
+    private var remoteWorkspace: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 16) {
+                remoteDiagram.frame(width: 192)
+                remoteSettings.frame(minWidth: 310, maxWidth: .infinity)
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                remoteDiagram
+                remoteSettings
+            }
+        }
+    }
+
+    private var remoteDiagram: some View {
+        GroupBox("遥控器布局") {
+            VStack(spacing: 12) {
+                XiaomiRemoteDiagram(selection: $selectedButton, pressed: controls.pressed, isTalking: controller.isTalking)
+                Text("点选一个按键进行配置")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private var remoteSettings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            voice
+            XiaomiRemoteBindingEditor(controls: controls, selection: selectedButton,
+                                      canEnableMapping: canEnableMapping, connected: connected, reportError: reportError)
+        }
+    }
+
+    private var voiceStatus: String {
+        guard connected else { return "连接遥控器后可试音" }
+        switch controller.voiceStatus {
+        case .opening: return "已收到语音键，正在等待音频"
+        case .receiving: return "正在接收遥控器语音"
+        case .idle:
+            return controller.didReceiveVoice ? "已收到遥控器语音" : "按住遥控器的语音键试音，松开结束"
+        }
+    }
+
     private var voice: some View {
         GroupBox("按住说话") {
             VStack(alignment: .leading, spacing: 10) {
-                Label(controller.isTalking ? "正在接收遥控器语音" : "按住遥控器的语音键说话，松开结束。",
-                      systemImage: controller.isTalking ? "mic.fill" : "mic")
+                Label(voiceStatus, systemImage: controller.isTalking ? "mic.fill" : "mic")
                     .foregroundStyle(controller.isTalking ? Color.accentColor : .secondary)
                 ProgressView(value: controller.level)
                     .accessibilityLabel("遥控器输入电平")
@@ -141,7 +189,7 @@ private struct WirelessMicrophoneView: View {
                     Text("在录音、会议或听写软件中选择 \(name) 作为麦克风。")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Text("上方电平可以直接试音。要给其他应用输入声音，请安装 Untitled 虚拟麦克风。")
+                    Text("电平可直接试音。要给其他应用传送语音，请安装 Untitled Microphone。")
                         .font(.callout).foregroundStyle(.secondary)
                     if let installer = Bundle.main.url(forResource: "install", withExtension: "sh", subdirectory: "PeripheralAudio") {
                         Button(copiedInstallCommand ? "已复制安装命令" : "复制安装命令") {
@@ -153,6 +201,8 @@ private struct WirelessMicrophoneView: View {
                         Text("在终端执行后重启 Mac。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                Button("刷新输入设备") { controller.refreshAudioDevice() }
+                    .controlSize(.small)
                 if let outputIssue = controller.outputIssue {
                     Text(outputIssue).font(.callout).foregroundStyle(.orange)
                 }

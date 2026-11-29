@@ -9,10 +9,14 @@ enum XiaomiRemoteVoice {
     // ATVV v1.0, including the legacy capability word and Hold-to-Talk support.
     static let getCapabilities = Data([0x0A, 0x01, 0x00, 0x00, 0x03, 0x03])
     static let codec16k: UInt8 = 0x02
+    static let requestedStream: UInt8 = 0
+    static let open = Data([0x0C, requestedStream])
 
     enum Event: Equatable {
         case capabilities(frameBytes: Int)
         case incompatibleCapabilities
+        case requestOpen
+        case openRejected
         case start(reason: UInt8, codec: UInt8, stream: UInt8)
         case stop
         case sync(codec: UInt8, predictor: Int16, step: Int)
@@ -29,6 +33,8 @@ enum XiaomiRemoteVoice {
         case 0x04:
             guard bytes.count >= 4 else { return nil }
             return .start(reason: bytes[1], codec: bytes[2], stream: bytes[3])
+        case 0x08:
+            return .requestOpen
         case 0x0A:
             guard bytes.count >= 7, bytes[6] <= 88 else { return nil }
             return .sync(codec: bytes[1], predictor: Int16(bitPattern: word(bytes[4], bytes[5])), step: Int(bytes[6]))
@@ -40,6 +46,8 @@ enum XiaomiRemoteVoice {
             let size = declaredSize == 0 ? 120 : declaredSize
             guard codecs & codec16k != 0, (1...512).contains(size) else { return .incompatibleCapabilities }
             return .capabilities(frameBytes: size)
+        case 0x0C:
+            return .openRejected
         default:
             return nil
         }
