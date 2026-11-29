@@ -33,6 +33,10 @@ extension ActionKind {
             guard let host else { throw PluginError.invalid("宿主已关闭。") }
             try host.permissionClient(for: pluginID).require([.bluetooth])
         }
+        controller.controls.configure(
+            destination: host.pluginPreferencesDirectory.appendingPathComponent(pluginID + ".remote-controls.json"),
+            permissions: host.permissionClient(for: pluginID)
+        )
         controllers[pluginID] = controller
         return controller
     }

@@ -2,17 +2,27 @@
   "schemaVersion": 2,
   "id": "com.untitled.wireless-microphone",
   "name": "无线麦",
-  "version": "2.0.3",
-  "summary": "查找和配对小米蓝牙遥控器 2 和 2 Pro，按住语音键即可在 Mac 收音。",
+  "version": "2.1.0",
+  "summary": "连接小米蓝牙遥控器 2 和 2 Pro，按住语音键收音，在遥控器示意图上配置按键。",
   "author": "tietiezhi-1216",
   "repository": "https://github.com/tietiezhi-1216/untitled",
-  "minimumHostVersion": "0.13.55",
+  "minimumHostVersion": "0.13.62",
   "actions": ["shareWirelessMicrophone"],
   "templates": [],
   "permissions": [
     {
       "id": "system.bluetooth",
       "reason": "查找、配对和连接小米遥控器，读取按住语音键时的音频"
+    },
+    {
+      "id": "system.inputMonitoring",
+      "reason": "启用按键映射后读取小米遥控器按键",
+      "optional": true
+    },
+    {
+      "id": "system.accessibility",
+      "reason": "执行配置的键盘快捷键、媒体操作和语音触发键",
+      "optional": true
     }
   ],
   "icon": { "symbol": "mic.fill", "tint": "#267F87" },
