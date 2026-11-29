@@ -82,7 +82,7 @@
   {
     "id": "com.untitled.wireless-microphone",
     "repository": "https://github.com/tietiezhi-1216/untitled",
-    "version": "3.0.0",
+    "version": "3.0.1",
     "name": "无线麦",
     "summary": "按小米蓝牙遥控器 2 Pro 的实物布局配置按键、按住说话、选择回环麦克风并查看本机使用记录。",
     "icon": {
