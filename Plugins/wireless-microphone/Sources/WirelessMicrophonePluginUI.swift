@@ -42,12 +42,12 @@ private struct WirelessMicrophoneView: View {
     let needsUpgrade: Bool
     let canEnableMapping: Bool
     let reportError: (Error) -> Void
-    @State private var copiedInstallCommand = false
-    @State private var selectedButton = XiaomiRemoteButton.voice
-    @State private var gesture = XiaomiButtonGesture.tap
-    @State private var page = Page.mapping
-    @State private var setupStatus: String?
-    @State private var inputSources: [XiaomiVoiceInputSource.Choice] = []
+    @ViewState private var copiedInstallCommand = false
+    @ViewState private var selectedButton = XiaomiRemoteButton.voice
+    @ViewState private var gesture = XiaomiButtonGesture.tap
+    @ViewState private var page = Page.mapping
+    @ViewState private var setupStatus: String?
+    @ViewState private var inputSources: [XiaomiVoiceInputSource.Choice] = []
     enum Page: String, CaseIterable {
         case mapping = "按键映射", connection = "连接与语音", profiles = "方案与动作", applications = "聚焦与翻页", stats = "使用统计", history = "回眸"
     }

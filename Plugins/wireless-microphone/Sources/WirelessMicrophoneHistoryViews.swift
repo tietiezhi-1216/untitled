@@ -1,11 +1,12 @@
 import AppKit
 import Charts
 import SwiftUI
+import UntitledPluginSDK
 import UniformTypeIdentifiers
 
 struct XiaomiUsageView: View {
     @ObservedObject var journal: WirelessMicrophoneJournal
-    @State private var scope = 7
+    @ViewState private var scope = 7
     var body: some View {
         let usage = journal.usage(days: scope == 0 ? nil : scope)
         let buttons = XiaomiRemoteButton.allCases.sorted { (usage.keys[$0.rawValue] ?? 0) > (usage.keys[$1.rawValue] ?? 0) }
@@ -58,12 +59,12 @@ struct XiaomiHistoryView: View {
     @ObservedObject var recordings: WirelessMicrophoneRecordings
     let controls: XiaomiRemoteControls
     let report: (Error) -> Void
-    @State private var search = ""
-    @State private var app: String?
-    @State private var client = ""
-    @State private var status: String?
-    @State private var erase = false
-    @State private var recentDays = 0
+    @ViewState private var search = ""
+    @ViewState private var app: String?
+    @ViewState private var client = ""
+    @ViewState private var status: String?
+    @ViewState private var erase = false
+    @ViewState private var recentDays = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             GroupBox("回眸") {

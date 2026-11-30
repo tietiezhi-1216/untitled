@@ -33,9 +33,9 @@ extension XiaomiButtonBinding {
 struct XiaomiActionEditor: View {
     @Binding var binding: XiaomiButtonBinding
     let allowsSequence: Bool
-    @State private var shortcutError: String?
-    @State private var editsKeyboard = false
-    @State private var text = ""
+    @ViewState private var shortcutError: String?
+    @ViewState private var editsKeyboard = false
+    @ViewState private var text = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -99,7 +99,7 @@ struct XiaomiActionEditor: View {
 
 struct XiaomiKeyboardPicker: View {
     let select: (HotKey) -> Void
-    @State private var flags = 0
+    @ViewState private var flags = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
@@ -125,7 +125,7 @@ struct XiaomiKeyboardPicker: View {
 
 struct XiaomiSequenceEditor: View {
     @Binding var binding: XiaomiButtonBinding
-    @State private var editing: Int?
+    @ViewState private var editing: Int?
     var body: some View {
         let steps = binding.steps ?? []
         VStack(alignment: .leading, spacing: 5) {

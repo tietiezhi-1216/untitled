@@ -6,9 +6,9 @@ import UntitledPluginSDK
 struct XiaomiProfilesView: View {
     @ObservedObject var controls: XiaomiRemoteControls
     let report: (Error) -> Void
-    @State private var name = ""
-    @State private var removal: UUID?
-    @State private var status: String?
+    @ViewState private var name = ""
+    @ViewState private var removal: UUID?
+    @ViewState private var status: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -150,8 +150,8 @@ struct XiaomiProfilesView: View {
 struct XiaomiApplicationRulesView: View {
     @ObservedObject var controls: XiaomiRemoteControls
     let report: (Error) -> Void
-    @State private var learn: Task<Void, Never>?
-    @State private var countdown = 0
+    @ViewState private var learn: Task<Void, Never>?
+    @ViewState private var countdown = 0
     var body: some View {
         GroupBox("聚焦与翻页") {
             VStack(alignment: .leading, spacing: 10) {

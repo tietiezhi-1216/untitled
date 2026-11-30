@@ -179,6 +179,23 @@ struct CapturePinMediaTests {
         #expect(manager.visibleImage(id)?.width == image.width && manager.visibleImage(id)?.height == image.height)
         #expect(try Data(contentsOf: asset) == original)
     }
+    @Test func movedPinsRetainAVisibleGripWithoutClampingToTheFirstDisplay() {
+        let main = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let upperLeft = CGRect(x: -1280, y: 480, width: 1280, height: 800)
+        let onSecond = CGRect(x: -400, y: 544, width: 96, height: 1050)
+        let displays = [main, upperLeft]
+        #expect(CapturePinPlacement.reachable(onSecond, on: displays) == onSecond)
+
+        // Proposed position is wholly in the space below the second display.
+        let inGap = CGRect(x: -400, y: 100, width: 96, height: 280)
+        let reachable = CapturePinPlacement.reachable(inGap, on: displays)
+        #expect(reachable.size == inGap.size)
+        #expect(reachable.minX == inGap.minX && reachable.intersection(upperLeft).height == 32)
+
+        let narrow = CGRect(x: 1418, y: 110, width: 18, height: 500)
+        let recovered = CapturePinPlacement.reachable(narrow, on: displays)
+        #expect(recovered.size == narrow.size && main.contains(recovered))
+    }
     @Test @MainActor func viewportAndTransformsPersistWithoutDestroyingOriginalPixels() throws {
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }

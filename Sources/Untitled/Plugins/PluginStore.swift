@@ -39,6 +39,7 @@ package final class PluginStore: ObservableObject {
     }
     package func publishRuntimeEvent(_ event: PluginRuntimeEvent) { runtime.receive(event, in: self) }
     package var pluginPreferencesDirectory: URL { directory.appendingPathComponent("Preferences", isDirectory: true) }
+    private lazy var systemProxy = SystemProxyManager(journalURL: pluginPreferencesDirectory.appendingPathComponent("system-proxy.plist"))
 
     package func matchesWindowShortcut(keyCode: UInt32, modifiers: UInt32, action: ActionKind, pluginID: String) -> Bool {
         guard allowsPluginActivity else { return false }
@@ -47,6 +48,8 @@ package final class PluginStore: ObservableObject {
 
     package func launch(arguments: [String]) async {
         guard allowsPluginActivity else { return }
+        do { try systemProxy.restore(owner: nil) }
+        catch { errorMessage = "未能恢复上次的系统代理：\(error.localizedDescription)" }
         publishRuntimeEvent(.willLaunch(arguments))
         if let i = arguments.firstIndex(of: "--install-plugin"), arguments.indices.contains(i + 1) {
             await importPackage(URL(fileURLWithPath: arguments[i + 1]))
@@ -364,7 +367,8 @@ package final class PluginStore: ObservableObject {
     package func presentation(for manifest: PluginManifest) -> PluginPresentation {
         let bundled = presentations.appearance(id: manifest.id, repository: manifest.repository, version: manifest.version)
         return PluginPresentation(id: manifest.id, repository: manifest.repository, version: manifest.version,
-            name: bundled?.name ?? manifest.name, summary: bundled?.summary ?? manifest.summary,
+            name: presentations.displayName(id: manifest.id, repository: manifest.repository) ?? bundled?.name ?? manifest.name,
+            summary: bundled?.summary ?? manifest.summary,
             icon: bundled?.icon ?? manifest.icon ?? PluginIcon(symbol: uiRegistry.interface(for: manifest).icon ?? "puzzlepiece.extension", tint: "#5875E7"),
             readmeURL: bundled?.readmeURL)
     }
@@ -373,7 +377,8 @@ package final class PluginStore: ObservableObject {
         let repository = URL(string: "https://github.com/" + entry.downloadURL.pathComponents.dropFirst().prefix(2).joined(separator: "/"))!
         let bundled = presentations.appearance(id: entry.id, repository: repository, version: entry.version)
         return PluginPresentation(id: entry.id, repository: repository, version: entry.version,
-            name: bundled?.name ?? entry.name, summary: bundled?.summary ?? entry.summary, icon: bundled?.icon ?? entry.icon,
+            name: presentations.displayName(id: entry.id, repository: repository) ?? bundled?.name ?? entry.name,
+            summary: bundled?.summary ?? entry.summary, icon: bundled?.icon ?? entry.icon,
             readmeURL: bundled?.readmeURL)
     }
 
@@ -542,6 +547,21 @@ package final class PluginStore: ObservableObject {
             }
             try self.permissions.require(ids, for: plugin, displayName: self.presentation(for: plugin.manifest).name)
         }
+    }
+
+    package func systemProxyClient(for pluginID: String) -> PluginSystemProxyClient {
+        .init(apply: { [weak self] port in
+            guard let self, self.allowsPluginActivity else { throw PluginError.invalid("宿主正在关闭。") }
+            try self.permissionClient(for: pluginID).require([.systemProxy])
+            try self.systemProxy.apply(owner: pluginID, port: port)
+        }, restore: { [weak self] in
+            try self?.systemProxy.restore(owner: pluginID)
+        }, isPending: { [weak self] in
+            self?.systemProxy.isPending(for: pluginID) == true
+        }, requestRecoveryAuthorization: { [weak self] in
+            guard let self, self.systemProxy.isPending(for: pluginID) else { return }
+            await self.permissions.request(.systemProxy)
+        })
     }
 
     func nativeCapabilities(for pluginID: String) -> PluginNativeCapabilityClient {
