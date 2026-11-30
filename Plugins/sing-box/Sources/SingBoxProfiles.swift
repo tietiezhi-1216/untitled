@@ -62,6 +62,7 @@ package struct SingBoxProfile: Identifiable, Codable, Equatable {
         var profiles: [SingBoxProfile] = []
         var selected: UUID?
         var useSystemProxy = false
+        var nodeChoices: [String: [String: String]]? // Optional for existing profile libraries.
     }
 
     package static let limit = 24
@@ -125,6 +126,7 @@ package struct SingBoxProfile: Identifiable, Codable, Equatable {
     package func delete(_ id: UUID) throws {
         var next = metadata
         next.profiles.remove(at: try index(of: id))
+        next.nodeChoices?[id.uuidString] = nil
         if next.selected == id { next.selected = next.profiles.first?.id }
         let previous = metadata
         try commit(next)
@@ -133,6 +135,17 @@ package struct SingBoxProfile: Identifiable, Codable, Equatable {
             try commit(previous)
             throw error
         }
+    }
+
+    func nodeChoices(for id: UUID) -> [String: String] { metadata.nodeChoices?[id.uuidString] ?? [:] }
+
+    func saveNode(_ tag: String, group: String, for id: UUID) throws {
+        _ = try index(of: id)
+        var next = metadata
+        var choices = next.nodeChoices ?? [:]
+        choices[id.uuidString, default: [:]][group] = tag
+        next.nodeChoices = choices
+        try commit(next)
     }
 
     package func configuration(for id: UUID) throws -> Data {
