@@ -154,13 +154,13 @@ final class DictationAudioMailbox: Sendable {
     func validate() throws {
         try state.withLock {
             if let error = $0.queueError { throw PluginError.invalid("麦克风音频队列中断（\(error)），请重新选择输入设备后再试。") }
-            guard !$0.overflow else { throw PluginError.invalid("豆包连接或发送跟不上录音，已停止以避免丢字；请检查网络后重新开始。") }
+            guard !$0.overflow else { throw PluginError.invalid("识别连接跟不上录音，已停止以避免丢字。请检查所选识别服务后重试。") }
         }
     }
     func drain() throws -> (pcm: Data, level: Float) {
         try state.withLock {
             if let error = $0.queueError { throw PluginError.invalid("麦克风音频队列中断（\(error)），请重新选择输入设备后再试。") }
-            guard !$0.overflow else { throw PluginError.invalid("豆包连接或发送跟不上录音，已停止以避免丢字；请检查网络后重新开始。") }
+            guard !$0.overflow else { throw PluginError.invalid("识别连接跟不上录音，已停止以避免丢字。请检查所选识别服务后重试。") }
             let result = ($0.pcm, $0.level)
             $0.pcm = Data(); $0.level = 0
             return result

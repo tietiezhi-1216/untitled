@@ -1,7 +1,7 @@
 import Foundation
 import UntitledPluginSDK
 
-@MainActor protocol DoubaoSpeechSession: AnyObject {
+@MainActor protocol DictationSpeechSession: AnyObject {
     var onTranscript: ((String) -> Void)? { get set }
     var onFailure: ((Error) -> Void)? { get set }
     func start() async throws
@@ -31,7 +31,7 @@ struct DoubaoASREnding {
 }
 
 /// One bounded session. No retries: reconnecting must never silently resend a recording.
-@MainActor final class DoubaoASRClient: DoubaoSpeechSession {
+@MainActor final class DoubaoASRClient: DictationSpeechSession {
     var onTranscript: ((String) -> Void)?
     var onFailure: ((Error) -> Void)?
     private var session: URLSession?

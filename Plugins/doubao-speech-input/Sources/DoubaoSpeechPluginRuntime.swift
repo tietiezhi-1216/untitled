@@ -13,10 +13,10 @@ extension ActionKind {
 /// cleanup. The host knows only a scoped shortcut tied to a declared action.
 @MainActor package final class DoubaoSpeechPluginRuntime: NativePluginRuntime {
     nonisolated static let presentation: [ActionKind: PluginActionPresentation] = [
-        .toggleDoubaoDictation: .init(title: "开始或结束豆包听写", symbol: "mic", detail: "语音输入", minimumHostVersion: "0.9.8"),
-        .holdDoubaoDictation: .init(title: "按住说话（豆包）", symbol: "mic.fill", detail: "按住说话，松开结束",
+        .toggleDoubaoDictation: .init(title: "开始或结束听写", symbol: "mic", detail: "语音输入", minimumHostVersion: "0.9.8"),
+        .holdDoubaoDictation: .init(title: "按住说话", symbol: "mic.fill", detail: "按住说话，松开结束",
                                     bindingHelp: "按住开始听写，松开结束。", minimumHostVersion: "0.9.8"),
-        .cancelDoubaoDictation: .init(title: "取消豆包听写", symbol: "xmark.circle", detail: "语音输入", minimumHostVersion: "0.9.8")
+        .cancelDoubaoDictation: .init(title: "取消听写", symbol: "xmark.circle", detail: "语音输入", minimumHostVersion: "0.9.8")
     ]
     package let actions = Set(DoubaoSpeechPluginRuntime.presentation.keys)
     package var actionPresentation: [ActionKind: PluginActionPresentation] { Self.presentation }

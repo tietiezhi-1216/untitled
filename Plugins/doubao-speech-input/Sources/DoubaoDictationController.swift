@@ -3,21 +3,43 @@ import UntitledPluginSDK
 import UntitledHost
 import Foundation
 
+enum DictationProvider: String, CaseIterable, Codable, Sendable {
+    case doubao, wechat
+
+    var title: String {
+        switch self {
+        case .doubao: "豆包"
+        case .wechat: "微信"
+        }
+    }
+
+    @MainActor func makeSession() -> any DictationSpeechSession {
+        switch self {
+        case .doubao: DoubaoASRClient()
+        case .wechat: WeChatASRClient()
+        }
+    }
+}
+
 struct DictationPreferences: Codable, Equatable, Sendable {
     var maximumSeconds: Int
     var inputDeviceUID: String?
     var compatibilityPaste: Bool
-    init(maximumSeconds: Int = 180, inputDeviceUID: String? = nil, compatibilityPaste: Bool = false) {
+    var provider: DictationProvider
+    init(maximumSeconds: Int = 180, inputDeviceUID: String? = nil, compatibilityPaste: Bool = false,
+         provider: DictationProvider = .doubao) {
         self.maximumSeconds = maximumSeconds; self.inputDeviceUID = inputDeviceUID
         self.compatibilityPaste = compatibilityPaste
+        self.provider = provider
     }
     // Ignore obsolete input-mode switches in older preferences.
-    private enum CodingKeys: String, CodingKey { case maximumSeconds, inputDeviceUID, compatibilityPaste }
+    private enum CodingKeys: String, CodingKey { case maximumSeconds, inputDeviceUID, compatibilityPaste, provider }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         maximumSeconds = try values.decodeIfPresent(Int.self, forKey: .maximumSeconds) ?? 180
         inputDeviceUID = try values.decodeIfPresent(String.self, forKey: .inputDeviceUID)
         compatibilityPaste = try values.decodeIfPresent(Bool.self, forKey: .compatibilityPaste) ?? false
+        provider = try values.decodeIfPresent(DictationProvider.self, forKey: .provider) ?? .doubao
     }
     func validate() throws {
         guard (30...DoubaoASRLimits.maximumSeconds).contains(maximumSeconds) else {
@@ -72,14 +94,14 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     var hudStyle: () -> DictationHUDStyle = { .defaults }
     private var removeEscape: (() -> Void)?
     private let preferencesURL: URL?
-    private let makeSession: () -> any DoubaoSpeechSession
+    private let makeSession: (DictationProvider) -> any DictationSpeechSession
     private let makeMicrophone: () -> any DictationAudioSource
     private let makeTarget: () throws -> any DictationFinalInserting
     private let copyFinal: (String) throws -> Void
     private let makePasteTarget: () -> (any DictationFallbackPasting)?
     private var pasteTarget: (any DictationFallbackPasting)?
     private let showsHUD: Bool
-    private var session: (any DoubaoSpeechSession)?
+    private var session: (any DictationSpeechSession)?
     private var microphone: (any DictationAudioSource)?
     private var target: (any DictationFinalInserting)?
     private var hud: DictationHUD?, receipt: DictationHUD?
@@ -97,7 +119,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
 
     init(preferencesURL: URL? = nil, showsHUD: Bool = true,
          recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4),
-         makeSession: @escaping () -> any DoubaoSpeechSession = { DoubaoASRClient() },
+         makeSession: @escaping (DictationProvider) -> any DictationSpeechSession = { $0.makeSession() },
          makeMicrophone: @escaping () -> any DictationAudioSource = { DictationMicrophone() },
          makeTarget: @escaping () throws -> any DictationFinalInserting = { try DictationTextTarget.capture() },
          copyFinal: @escaping (String) throws -> Void = { _ = try DictationClipboard.putFinal($0) },
@@ -151,7 +173,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         // No editor/AX or clipboard access on start, during capture, or while waiting for ASR.
         do { try requirePermissions([.microphone]) }
         catch { notice = error.localizedDescription; throw error }
-        let id = UUID(), session = makeSession(), microphone = makeMicrophone()
+        let id = UUID(), session = makeSession(preferences.provider), microphone = makeMicrophone()
         // Capture immediately on the user's gesture, including a short utterance released
         // before networking is ready. Startup has its own strictly bounded PCM allowance.
         do {
@@ -218,7 +240,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         task = Task { [weak self] in await self?.run(id: id, session: session, microphone: microphone) }
     }
 
-    private func run(id: UUID, session: any DoubaoSpeechSession, microphone: any DictationAudioSource) async {
+    private func run(id: UUID, session: any DictationSpeechSession, microphone: any DictationAudioSource) async {
         do {
             try await session.start()
             try Task.checkCancellation()
@@ -270,7 +292,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         if let value = microphone.diagnostics { audioDiagnostics = value }
     }
 
-    private func transmit(_ pcm: Data, session: any DoubaoSpeechSession) async throws {
+    private func transmit(_ pcm: Data, session: any DictationSpeechSession) async throws {
         for offset in stride(from: 0, to: pcm.count, by: 3200) {
             try Task.checkCancellation()
             try await session.send(pcm.subdata(in: offset..<min(offset + 3200, pcm.count)))
