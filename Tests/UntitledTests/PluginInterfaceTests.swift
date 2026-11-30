@@ -183,7 +183,8 @@ import UntitledPluginSDK
             "plugin.ui.customHeader", "plugin.ui.preferences", "plugin.ui.run",
             "plugin.ui.pages.tabs", "demo.body", "plugin.ui.customFooter",
         ] {
-            #expect(root.contains(try #require(frames[id])))
+            let region = try #require(frames[id])
+            #expect(root.contains(region), "\(id): \(region) outside \(root)")
         }
         #expect(frames["plugin.header.info"] == nil)
         #expect(frames["plugin.header.icon"] == nil)
