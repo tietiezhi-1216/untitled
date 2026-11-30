@@ -44,10 +44,11 @@ import UntitledPluginSDK
     }
 
     package func start(configuration: Data, executable: URL, directory: URL) async throws {
-        try await start(configuration: configuration, executable: executable, directory: directory, lan: nil)
+        try await start(configuration: configuration, executable: executable, directory: directory, controller: nil)
     }
 
-    func start(configuration: Data, executable: URL, directory: URL, lan: SingBoxLANInterface?) async throws {
+    func start(configuration: Data, executable: URL, directory: URL, controller: SingBoxNodeEndpoint?,
+               lan: SingBoxLANInterface? = nil) async throws {
         try Task.checkCancellation()
         guard child == nil, Self.canBind() else {
             throw PluginError.invalid("本地端口 18178 已被占用，请关闭占用该端口的应用后重试。")
@@ -84,7 +85,7 @@ import UntitledPluginSDK
             while clock.now < deadline {
                 try await Task.sleep(for: .milliseconds(100))
                 guard child?.id == id, process.isRunning else { break }
-                if Self.isListening(), process.isRunning { return }
+                if Self.isListening(), controller.map({ Self.isListening(port: $0.port) }) ?? true, process.isRunning { return }
             }
             throw Self.startFailure
         } catch {
@@ -157,8 +158,8 @@ import UntitledPluginSDK
         } ?? false
     }
 
-    private static func isListening() -> Bool {
-        socketAddress { fd, address, size in
+    private static func isListening(port: UInt16 = SingBoxConfiguration.port) -> Bool {
+        socketAddress(port: port) { fd, address, size in
             guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return false }
             if connect(fd, address, size) == 0 { return true }
             guard errno == EINPROGRESS else { return false }

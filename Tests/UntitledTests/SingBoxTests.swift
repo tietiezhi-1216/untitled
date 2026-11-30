@@ -246,7 +246,7 @@ struct SingBoxTests {
         let endpoint = try SingBoxKernel.nodeEndpoint()
         let kernel = SingBoxKernel()
         defer { kernel.stop() }
-        try await kernel.start(configuration: plan.encoded(for: endpoint), executable: executable, directory: folder)
+        try await kernel.start(configuration: plan.encoded(for: endpoint), executable: executable, directory: folder, controller: endpoint)
         let api = SingBoxNodeAPI(endpoint: endpoint)
         let badAPI = SingBoxNodeAPI(endpoint: .init(port: endpoint.port))
         defer { api.cancel(); badAPI.cancel() }

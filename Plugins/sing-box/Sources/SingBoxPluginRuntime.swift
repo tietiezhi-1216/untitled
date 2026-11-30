@@ -142,7 +142,7 @@ extension ActionKind {
                 let plan = try SingBoxNodePlan(configuration: configuration, choices: library.nodeChoices(for: profile))
                 let endpoint = try plan.groups.isEmpty ? nil : SingBoxKernel.nodeEndpoint()
                 try await kernel.start(configuration: plan.encoded(for: endpoint, lan: lan), executable: executable,
-                                       directory: preferencesDirectory, lan: lan?.interface)
+                                       directory: preferencesDirectory, controller: endpoint, lan: lan?.interface)
                 try Task.checkCancellation()
                 guard isAllowed() else { throw PluginError.invalid("插件已停用。") }
                 if let lan { try validateLAN(lan) }
