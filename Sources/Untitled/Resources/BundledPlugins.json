@@ -54,9 +54,9 @@
   {
     "id": "com.untitled.sing-box",
     "repository": "https://github.com/tietiezhi-1216/untitled",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "name": "SingBox",
-    "summary": "保存 sing-box 配置，在配置里选择节点和测延迟；固定本地端口，可选替换 macOS 系统代理。",
+    "summary": "选择 sing-box 节点和测延迟；默认本机代理，可选开启带密码的局域网共享或替换系统代理。",
     "displayName": "代理",
     "icon": {
       "symbol": "network",

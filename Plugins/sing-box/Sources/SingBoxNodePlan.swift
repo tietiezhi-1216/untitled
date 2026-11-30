@@ -68,8 +68,9 @@ struct SingBoxNodePlan {
         return items.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
-    func encoded(for endpoint: SingBoxNodeEndpoint?) throws -> Data {
+    func encoded(for endpoint: SingBoxNodeEndpoint?, lan: SingBoxLANSession? = nil) throws -> Data {
         var output = config
+        try lan?.addListener(to: &output)
         // Never reuse a controller, token, external UI or other experimental fields supplied in the raw JSON.
         output["experimental"] = endpoint.map { ["clash_api": ["external_controller": "127.0.0.1:\($0.port)", "secret": $0.secret]] }
         return try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys])

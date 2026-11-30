@@ -44,9 +44,16 @@ import UntitledPluginSDK
     }
 
     package func start(configuration: Data, executable: URL, directory: URL) async throws {
+        try await start(configuration: configuration, executable: executable, directory: directory, lan: nil)
+    }
+
+    func start(configuration: Data, executable: URL, directory: URL, lan: SingBoxLANInterface?) async throws {
         try Task.checkCancellation()
         guard child == nil, Self.canBind() else {
             throw PluginError.invalid("本地端口 18178 已被占用，请关闭占用该端口的应用后重试。")
+        }
+        if let lan, !Self.canBind(ipv4: lan.ipv4) {
+            throw PluginError.invalid("无法监听所选局域网地址的 18178 端口。请确认网卡地址未变、端口未被占用，或关闭共享重试。")
         }
         let id = UUID()
         let pipe = Pipe()
@@ -127,7 +134,7 @@ import UntitledPluginSDK
         throw PluginError.invalid("无法分配本地节点控制端口，请重试。")
     }
 
-    private static func socketAddress<T>(port: UInt16 = SingBoxConfiguration.port, _ body: (Int32, UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
+    private static func socketAddress<T>(port: UInt16 = SingBoxConfiguration.port, ipv4: UInt32 = 0x7F00_0001, _ body: (Int32, UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -135,15 +142,15 @@ import UntitledPluginSDK
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = port.bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_addr.s_addr = ipv4.bigEndian
         let size = socklen_t(address.sin_len)
         return withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body(fd, $0, size) }
         }
     }
 
-    private static func canBind() -> Bool {
-        socketAddress { fd, address, size in
+    private static func canBind(ipv4: UInt32 = 0x7F00_0001) -> Bool {
+        socketAddress(ipv4: ipv4) { fd, address, size in
             var reuse: Int32 = 1
             guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
             return bind(fd, address, size) == 0

@@ -36,6 +36,46 @@ struct SingBoxTests {
         }
     }
 
+    @Test func lanSelectionRejectsNonPrivateVirtualAndInvalidSubnets() throws {
+        let wired = try #require(SingBoxLANInterface(device: "en0", address: 0xC0A8_4433, mask: 0xFFFF_FF00))
+        #expect(wired.address == "192.168.68.51" && wired.subnet == "192.168.68.0/24")
+        let rejected: [(String, UInt32, UInt32)] = [
+            ("utun1", 0x0A00_0006, 0xFFFF_FF00), ("lo0", 0x7F00_0001, 0xFF00_0000),
+            ("en0", 0x0102_0304, 0xFFFF_FF00), ("en0", 0xAC0F_0101, 0xFFFF_FF00),
+            ("en0", 0xC0A8_4401, 0xFFFF_00FF), ("en0", 0xC0A8_4401, 0xFF00_0000),
+            ("en0", 0xC0A8_4400, 0xFFFF_FF00), ("en0", 0xC0A8_44FF, 0xFFFF_FF00),
+        ]
+        for (device, address, mask) in rejected {
+            #expect(SingBoxLANInterface(device: device, address: address, mask: mask) == nil)
+        }
+    }
+
+    @Test func lanUsesSeparateAuthenticatedListenerAndPreservesInboundRules() throws {
+        let raw = Data(#"{"inbounds":[{"type":"mixed","tag":"untitled-lan","listen":"0.0.0.0"}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[{"type":"logical","mode":"and","rules":[{"inbound":["untitled-lan","other"]},{"domain":"example.org"}],"action":"route","outbound":"direct"}]},"dns":{"rules":[{"inbound":"untitled-lan","server":"example"}]}}"#.utf8)
+        let plan = try SingBoxNodePlan(configuration: SingBoxConfiguration.prepare(raw))
+        let normal = try #require(JSONSerialization.jsonObject(with: plan.encoded(for: nil)) as? [String: Any])
+        #expect((normal["inbounds"] as? [[String: Any]])?.count == 1)
+        let local = try #require(SingBoxLANInterface(device: "en1", address: 0xAC10_00A0, mask: 0xFFFF_FF00))
+        let session = try SingBoxLANSession(interface: local)
+        let next = try SingBoxLANSession(interface: local)
+        #expect(session.password.count == 32 && session.password != next.password)
+        let endpoint = SingBoxNodeEndpoint(port: 19001)
+        let shared = try #require(JSONSerialization.jsonObject(with: plan.encoded(for: endpoint, lan: session)) as? [String: Any])
+        let inbounds = try #require(shared["inbounds"] as? [[String: Any]])
+        #expect(inbounds.count == 2 && inbounds[0]["listen"] as? String == "127.0.0.1" && inbounds[0]["users"] == nil)
+        #expect(inbounds[1]["listen"] as? String == "172.16.0.160" && inbounds[1]["listen_port"] as? Int == 18178)
+        #expect(inbounds[1]["set_system_proxy"] as? Bool == false)
+        #expect(inbounds[1]["users"] as? [[String: String]] == [["username": "untitled", "password": session.password]])
+        let rules = try #require((shared["route"] as? [String: Any])?["rules"] as? [[String: Any]])
+        let restrictions = try #require(rules.first?["rules"] as? [[String: Any]])
+        #expect(rules.first?["action"] as? String == "reject" && restrictions.count == 2)
+        #expect(restrictions[0]["inbound"] as? [String] == ["untitled-lan-share"])
+        #expect(restrictions[1]["invert"] as? Bool == true && restrictions[1]["source_ip_cidr"] as? [String] == ["172.16.0.0/24"])
+        #expect((rules[1]["rules"] as? [[String: Any]])?.first?["inbound"] as? [String] == ["untitled-lan", "other", "untitled-lan-share"])
+        #expect(((shared["dns"] as? [String: Any])?["rules"] as? [[String: Any]])?.first?["inbound"] as? [String] == ["untitled-lan", "untitled-lan-share"])
+        #expect((shared["experimental"] as? [String: [String: String]])?["clash_api"]?["external_controller"] == "127.0.0.1:19001")
+    }
+
     @Test func flatNodeSelectionPreservesRoutingAndReplacesUserSuppliedController() throws {
         let raw = Data(#"{"outbounds":[{"type":"direct","tag":"JP Tokyo"},{"type":"direct","tag":"HK"}],"route":{"final":"HK","rules":[{"domain":"example.org","outbound":"JP Tokyo"}]},"experimental":{"clash_api":{"external_controller":"0.0.0.0:9999","external_ui":"untrusted"}}}"#.utf8)
         let sanitized = try SingBoxConfiguration.prepare(raw)
@@ -77,6 +117,7 @@ struct SingBoxTests {
             items[$0] = nil
         })
         let library = try SingBoxProfiles(url: url, secrets: secrets)
+        #expect(!library.useSystemProxy)
         try library.add(name: " A ", configuration: Self.direct)
         try library.add(name: "B", configuration: Self.direct)
         let first = library.profiles[0].id, second = library.profiles[1].id
@@ -217,10 +258,71 @@ struct SingBoxTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_SINGBOX_INTEGRATION"] == "1"))
+    func realKernelRestrictsSharedProxyToSubnetAndRequiresAuthentication() async throws {
+        let executable = try #require(SingBoxKernel.installedExecutable)
+        let folder = try temporary(); defer { try? FileManager.default.removeItem(at: folder) }
+        let origin = try await loopbackOrigin(); defer { origin.cancel() }
+        let originPort = try #require(origin.port?.rawValue)
+        let sample = try #require(SingBoxLANInterface(device: "en0", address: 0xC0A8_4411, mask: 0xFFFF_FF00))
+        let session = try SingBoxLANSession(interface: sample)
+        let plan = try SingBoxNodePlan(configuration: SingBoxConfiguration.prepare(Data(Self.direct.utf8)))
+        var config = try #require(JSONSerialization.jsonObject(with: plan.encoded(for: nil, lan: session)) as? [String: Any])
+        let listener = try SingBoxKernel.nodeEndpoint().port
+        // Redirect both test listeners to loopback. Never open the user's LAN or request real permissions in tests.
+        var inbounds = try #require(config["inbounds"] as? [[String: Any]])
+        inbounds[1]["listen"] = "127.0.0.1"
+        inbounds[1]["listen_port"] = Int(listener)
+        config["inbounds"] = inbounds
+        let authorized = "\(session.username):\(session.password)"
+        let kernel = SingBoxKernel()
+        defer { kernel.stop() }
+        try await kernel.start(configuration: JSONSerialization.data(withJSONObject: config), executable: executable, directory: folder)
+        #expect(try !proxyRequest(scheme: "http", port: listener, origin: originPort, credential: authorized))
+        #expect(try proxyRequest(scheme: "http", port: 18178, origin: originPort))
+        kernel.stop(); try #require(await kernel.waitForStop())
+
+        var route = try #require(config["route"] as? [String: Any])
+        var rules = try #require(route["rules"] as? [[String: Any]])
+        var checks = try #require(rules[0]["rules"] as? [[String: Any]])
+        checks[1]["source_ip_cidr"] = ["127.0.0.0/8"]
+        rules[0]["rules"] = checks
+        route["rules"] = rules
+        config["route"] = route
+        try await kernel.start(configuration: JSONSerialization.data(withJSONObject: config), executable: executable, directory: folder)
+        for scheme in ["http", "socks5"] {
+            #expect(try !proxyRequest(scheme: scheme, port: listener, origin: originPort))
+            #expect(try !proxyRequest(scheme: scheme, port: listener, origin: originPort, credential: "untitled:wrong-password"))
+            #expect(try proxyRequest(scheme: scheme, port: listener, origin: originPort, credential: authorized))
+        }
+        kernel.stop(); try #require(await kernel.waitForStop())
+        #expect(try !proxyRequest(scheme: "http", port: listener, origin: originPort, credential: authorized))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_SINGBOX_INTEGRATION"] == "1"))
     func realKernelProxiesLoopbackRequestsAndReleasesThePortOverTenCycles() async throws {
         let executable = try #require(SingBoxKernel.installedExecutable)
         let config = try SingBoxConfiguration.prepare(Data(Self.direct.utf8))
         let folder = try temporary(); defer { try? FileManager.default.removeItem(at: folder) }
+        let listener = try await loopbackOrigin(); defer { listener.cancel() }
+        let port = try #require(listener.port?.rawValue)
+        let kernel = SingBoxKernel()
+        defer { kernel.stop() }
+        for cycle in 0..<10 {
+            try await kernel.start(configuration: config, executable: executable, directory: folder)
+            if cycle == 0 {
+                let other = SingBoxKernel()
+                await #expect(throws: PluginError.self) { try await other.start(configuration: config, executable: executable, directory: folder) }
+                for scheme in ["http", "socks5"] {
+                    #expect(try proxyRequest(scheme: scheme, port: 18178, origin: port))
+                }
+            }
+            kernel.stop()
+            #expect(await kernel.waitForStop())
+            #expect(!kernel.isRunning)
+        }
+    }
+
+    private func loopbackOrigin() async throws -> NWListener {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -231,33 +333,28 @@ struct SingBoxTests {
             }
         }
         listener.start(queue: .global(qos: .utility))
-        defer { listener.cancel() }
-        for _ in 0..<30 {
-            if let port = listener.port, port != .any { break }
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        let port = try #require(listener.port?.rawValue)
-        try #require(port != 0)
-        let kernel = SingBoxKernel()
-        defer { kernel.stop() }
-        for cycle in 0..<10 {
-            try await kernel.start(configuration: config, executable: executable, directory: folder)
-            if cycle == 0 {
-                let other = SingBoxKernel()
-                await #expect(throws: PluginError.self) { try await other.start(configuration: config, executable: executable, directory: folder) }
-                for scheme in ["http", "socks5"] {
-                    let curl = Process(), output = Pipe()
-                    curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-                    curl.arguments = ["-fsS", "--max-time", "3", "--noproxy", "", "--proxy", "\(scheme)://127.0.0.1:18178", "http://127.0.0.1:\(port)/"]
-                    curl.standardOutput = output
-                    try curl.run()
-                    curl.waitUntilExit()
-                    #expect(curl.terminationStatus == 0 && output.fileHandleForReading.readDataToEndOfFile() == Data("OK".utf8))
-                }
+        do {
+            for _ in 0..<30 {
+                if let port = listener.port, port != .any { return listener }
+                try await Task.sleep(for: .milliseconds(30))
             }
-            kernel.stop()
-            #expect(await kernel.waitForStop())
-            #expect(!kernel.isRunning)
+            throw URLError(.cannotConnectToHost)
+        } catch {
+            listener.cancel()
+            throw error
         }
+    }
+
+    private func proxyRequest(scheme: String, port: UInt16, origin: UInt16, credential: String? = nil) throws -> Bool {
+        let curl = Process(), output = Pipe(), input = Pipe()
+        curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        curl.arguments = ["--disable", "-fs", "--max-time", "3", "--noproxy", "", "--proxy", "\(scheme)://127.0.0.1:\(port)",
+                          "--config", "-", "http://127.0.0.1:\(origin)/"]
+        curl.standardOutput = output; curl.standardInput = input
+        if let credential { try input.fileHandleForWriting.write(contentsOf: Data("proxy-user = \"\(credential)\"\n".utf8)) }
+        try input.fileHandleForWriting.close()
+        try curl.run()
+        curl.waitUntilExit()
+        return curl.terminationStatus == 0 && output.fileHandleForReading.readDataToEndOfFile() == Data("OK".utf8)
     }
 }
