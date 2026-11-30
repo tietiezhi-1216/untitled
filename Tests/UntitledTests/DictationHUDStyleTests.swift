@@ -84,6 +84,32 @@ import UntitledPluginSDK
         if #available(macOS 26, *) { #expect(!(solid is NSGlassEffectView)) }
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func finishingWithoutCaptionFitsTheSmallestCapsuleIndependentlyOfSubtitleInsets(dark: Bool) throws {
+        _ = NSApplication.shared
+        let style = try DictationHUDStyle(["version": .number(1), "compactWidth": .number(80), "contentInset": .number(26)])
+        let stage = DictationHUDStage(size: style.expanded, style: style)
+        stage.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        stage.configure(reduceMotion: true, solid: true)
+        let plate = try #require(stage.plate)
+        let content = try #require(plate.subviews.first)
+        let label = try #require(content.subviews.compactMap { $0 as? NSTextField }.first)
+        let icon = try #require(content.subviews.compactMap { $0 as? NSImageView }.first)
+        #expect(label.isHidden && icon.isHidden)
+
+        stage.display(DictationCaptionSlice(""), finishing: true)
+        #expect(plate.frame.size == style.compact)
+        #expect(label.stringValue == "定稿中" && !label.isHidden && !icon.isHidden)
+        #expect(label.frame.width >= label.intrinsicContentSize.width && label.frame.height >= label.intrinsicContentSize.height)
+        #expect(label.frame.width > style.captionWidth(in: style.compactWidth))
+        #expect(content.bounds.contains(label.frame) && content.bounds.contains(icon.frame) && icon.frame.maxX < label.frame.minX)
+        #expect(abs(label.frame.union(icon.frame).midX - content.bounds.midX) <= 1)
+        #expect(stage.accessibilityLabel() == "正在定稿" && stage.wave == nil && !stage.isAnimating)
+
+        stage.display(DictationCaptionSlice("测试定稿"), finishing: true)
+        #expect(label.isHidden && icon.isHidden)
+    }
+
     @Test(arguments: [DictationWaveMotion.compactWidth, DictationWaveMotion.expandedWidth])
     @MainActor func quietWaveRendersAReadableColourSweepInLightAndDarkGlass(width: CGFloat) throws {
         _ = NSApplication.shared
