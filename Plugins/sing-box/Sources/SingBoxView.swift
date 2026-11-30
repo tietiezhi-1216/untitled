@@ -52,7 +52,7 @@ struct SingBoxView: View {
                     .disabled(model.phase == .stopping || (model.phase == .off && model.selected == nil))
             }
             Divider()
-            Toggle("替换 macOS 系统代理", isOn: Binding(get: { model.useSystemProxy }, set: model.setUseSystemProxy))
+            Toggle("替换 macOS 系统代理", isOn: Binding(get: { model.useSystemProxy }, set: { model.setUseSystemProxy($0) }))
                 .toggleStyle(.switch)
                 .disabled(model.phase != .off)
             Text("仅代理遵循系统设置的应用。不使用 TUN；关闭代理时恢复此前的设置。")
