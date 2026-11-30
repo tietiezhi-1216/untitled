@@ -15,7 +15,7 @@
 | `schemaVersion` | 新插件使用 `2`；`1` 包通过兼容适配器继续使用 |
 | `id` | 唯一标识，小写字母、数字、点和连字符 |
 | `name` / `summary` / `author` | 商店和插件信息 |
-| `version` / `minimumHostVersion` | 三段数字；v2 最低宿主为 `0.4.0` |
+| `version` / `minimumHostVersion` | 三段数字；插件独立递增，最低宿主仅按实际兼容门槛填写，见[版本规范](../docs/VERSIONING.md) |
 | `repository` | 插件真实的 HTTPS GitHub 源码仓库；同仓库插件使用 `https://github.com/tietiezhi-1216/untitled` |
 | `actions` | 允许使用的动作能力，无重复项 |
 | `templates` | 用户添加操作时的模板，包含 `id`、`title`、`action` |

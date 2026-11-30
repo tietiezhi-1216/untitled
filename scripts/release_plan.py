@@ -64,9 +64,17 @@ def host_info(revision):
     version = info["CFBundleShortVersionString"]
     build = info["CFBundleVersion"]
     version_number(version)
-    if not re.fullmatch(r"[0-9]+", build):
-        raise ValueError("Untitled needs an integer CFBundleVersion")
+    if not isinstance(build, str) or not re.fullmatch(r"[1-9][0-9]*", build):
+        raise ValueError("CFBundleVersion must be a positive integer string without leading zeroes")
     return version, build
+
+
+def validate_runtime_version(source, host_version):
+    declaration = command("git", "grep", "-l", "-E", r"^(package |public )?enum HostInfo ", source, "--", "Sources")
+    definitions = command("git", "show", declaration)
+    runtime_version = re.search(r'^\s*(?:package |public )?static let version = "([^"]+)"', definitions, re.M)
+    if runtime_version is None or runtime_version[1] != host_version:
+        raise ValueError("HostInfo.version must match the marketing version in Resources/Info.plist")
 
 
 def host_path(path):
@@ -92,15 +100,12 @@ def plan(source, base=None):
     changed = set(command("git", "diff", "--no-renames", "--name-only", "-z", base, source).split("\0"))
     previous_host, previous_build = host_info(base)
     host_version, build = host_info(source)
+    host_number = version_number(host_version)
+    validate_runtime_version(source, host_version)
     host = None
     if (host_version, build) != (previous_host, previous_build) or any(map(host_path, changed)):
-        if version_number(host_version) <= version_number(previous_host) or int(build) <= int(previous_build):
+        if host_number <= version_number(previous_host) or int(build) <= int(previous_build):
             raise ValueError("Host changes must increase both the marketing version and build number")
-        declaration = command("git", "grep", "-l", "-E", r"^(package |public )?enum HostInfo ", source, "--", "Sources")
-        definitions = command("git", "show", declaration)
-        runtime_version = re.search(r'^\s*(?:package |public )?static let version = "([^"]+)"', definitions, re.M)
-        if runtime_version is None or runtime_version[1] != host_version:
-            raise ValueError("HostInfo.version must match the marketing version in Resources/Info.plist")
         host = {"tag": f"v{host_version}", "version": host_version, "build": build}
 
     old_manifests, current_manifests = manifests(base), manifests(source)
@@ -110,15 +115,17 @@ def plan(source, base=None):
         touched.update(slug for slug in current_manifests if f"Plugins/{slug}/LICENSE" not in paths)
 
     plugins = []
-    for slug in sorted(touched.intersection(current_manifests)):
-        manifest = json.loads(command("git", "show", f"{source}:{current_manifests[slug]}"))
+    for slug, path in sorted(current_manifests.items()):
+        manifest = json.loads(command("git", "show", f"{source}:{path}"))
         version, minimum = manifest["version"], manifest["minimumHostVersion"]
-        version_number(version)
-        if version_number(minimum) > version_number(host_version):
+        number = version_number(version)
+        if version_number(minimum) > host_number:
             raise ValueError(f"{slug} requires host {minimum}, newer than this source's host {host_version}")
+        if slug not in touched:
+            continue
         if slug in old_manifests:
             previous = json.loads(command("git", "show", f"{base}:{old_manifests[slug]}"))
-            if version_number(version) <= version_number(previous["version"]):
+            if number <= version_number(previous["version"]):
                 raise ValueError(f"Changes to the {slug} ZIP require increasing its plugin version")
         plugins.append({"slug": slug, "tag": f"plugin-{slug}-v{version}", "minimum": minimum})
     return {"source": source, "host": host, "plugins": plugins}

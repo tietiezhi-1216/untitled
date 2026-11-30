@@ -71,4 +71,4 @@ python3 scripts/package-plugins.py --tag v0.10.0
 
 修改 `Resources/Brand/AppIcon.png` 后执行 `scripts/build-icon.sh`，同步 Xcode 使用的 `Resources/AppIcon.icns`。选定图形是黑白「裂变」，来源见 [品牌说明](docs/BRANDING.md)。
 
-版本采用三段数字。插件 ZIP 打包默认只写 `dist/`，可选择单个插件和独立仓库。对应资产实际发布后才更新在线目录；相同版本 ZIP 和 SHA-256 不重写。报告真实完成的检查，不把编译通过当成真机跨设备验收通过。
+宿主和插件按[版本规范](docs/VERSIONING.md)各自递增三段数字；宿主构建号独立递增，插件最低宿主版本不跟随宿主发行号。预览与正式渠道分开，不重用已发布标签或资产。插件 ZIP 打包默认只写 `dist/`，对应资产实际发布后才更新在线目录。报告真实完成的检查，不把编译通过当成真机跨设备验收通过。
