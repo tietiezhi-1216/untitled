@@ -456,14 +456,12 @@ struct PluginTests {
             let host = NSHostingView(rootView: root)
             let window = NSWindow(
                 contentRect: NSRect(x: 100, y: 100, width: 1040, height: 720),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                backing: .buffered, defer: false
+                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
             )
             window.isReleasedWhenClosed = false
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            let originalWindowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+            let nativeButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
                 .compactMap { window.standardWindowButton($0) }
+            #expect(nativeButtons.count == 3)
             window.contentView = host
             defer { window.close() }
 
@@ -488,27 +486,11 @@ struct PluginTests {
                     let row = try #require(frames["command.\(command.id.uuidString)"])
                     #expect(abs(bounds.width - host.bounds.width) < 1)
                     #expect(abs(bounds.height - host.bounds.height) < 1)
-                    let settings = try #require(frames["panel.settings"])
-                    #expect(abs(sidebar.width - PanelLayout.sidebarWidth) < 1)
-                    #expect(abs(sidebar.minX - bounds.minX) < 1)
-                    #expect(abs(sidebar.minY - bounds.minY) < 1)
-                    #expect(abs(bounds.maxY - sidebar.maxY) < 1)
-                    let backdrop = Self.desktopBackdrop(in: host)
-                    let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-                    if reduceTransparency {
-                        #expect(backdrop == nil)
-                    } else {
-                        let material = try #require(backdrop)
-                        #expect(material.state == .followsWindowActiveState)
-                        #expect(material.alphaValue > 0 && material.alphaValue < 1)
-                        let materialFrame = host.convert(material.bounds, from: material)
-                        #expect(abs(materialFrame.width - sidebar.width) < 1)
-                        #expect(abs(materialFrame.height - sidebar.height) < 1)
-                    }
-                    #expect(sidebar.contains(search))
+                    let settings = try #require(frames["sidebar.settings"])
+                    #expect((199...261).contains(sidebar.width))
+                    #expect(sidebar.contains(search) && sidebar.contains(settings))
                     #expect(search.maxY <= navigation.minY)
                     #expect(header.minX >= sidebar.maxX - 1)
-                    #expect(heading.contains(settings) && actions.maxX <= settings.minX)
                     #expect(header.contains(heading))
                     #expect(heading.contains(title))
                     #expect(heading.contains(icon))
@@ -529,33 +511,24 @@ struct PluginTests {
                     }
                     #expect(header.maxY <= pluginToolbar.minY + 1)
                     #expect(pluginToolbar.maxY <= row.minY + 1)
-                    for region in [sidebar, search, navigation, header, heading, title, icon, actions, more, info, pluginToolbar, row] {
-                        #expect(bounds.contains(region))
+                    for region in [sidebar, search, navigation, header, heading, title, icon, actions, more, info, pluginToolbar, row, settings] {
+                        #expect(bounds.contains(region), "Window \(bounds), region \(region)")
                     }
-                    #expect(window.toolbar == nil)
-                    #expect(window.titleVisibility == .hidden)
-                    #expect(window.titlebarSeparatorStyle == .none)
-                    #expect(window.titlebarAppearsTransparent)
-                    #expect(window.isOpaque == reduceTransparency)
-                    #expect(window.backgroundColor == (reduceTransparency ? .windowBackgroundColor : .clear))
                     for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
                         let button = try #require(window.standardWindowButton(kind))
-                        #expect(button === originalWindowButtons[index])
+                        #expect(button === nativeButtons[index])
                         #expect(button.window === window)
-                        let buttonFrame = host.convert(button.bounds, from: button)
-                        #expect(sidebar.contains(buttonFrame))
-                        #expect(!search.intersects(buttonFrame))
-                        #expect(!heading.intersects(buttonFrame))
                     }
                 }
             }
         }
     }
 
-    @Test @MainActor func reducedTransparencyCoversTheSidebarBackdrop() throws {
+    @Test @MainActor func reducedTransparencyUsesAnOpaqueSearchSurface() throws {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: Color.clear.frame(width: 110, height: 80)
-            .modifier(PanelSidebarSurface(reduceTransparency: true))
+        let host = NSHostingView(rootView: Color.clear.frame(width: 110, height: 30)
+            .modifier(PanelSearchSurface(reduceTransparency: true, compact: true))
+            .frame(height: 80)
             .background(Color(nsColor: .magenta)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 110, height: 80),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -567,19 +540,11 @@ struct PluginTests {
 
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        let sample = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2))
+        let sample = try #require(bitmap.colorAt(x: bitmap.pixelsWide * 4 / 5, y: bitmap.pixelsHigh / 2))
         let pixel = try #require(sample.usingColorSpace(NSColorSpace.sRGB))
         #expect(pixel.alphaComponent > 0.99)
         #expect(abs(pixel.redComponent - pixel.greenComponent) < 0.10)
         #expect(abs(pixel.blueComponent - pixel.greenComponent) < 0.10)
-    }
-
-    @MainActor private static func desktopBackdrop(in view: NSView) -> NSVisualEffectView? {
-        if let effect = view as? NSVisualEffectView,
-           effect.material == .sidebar, effect.blendingMode == .behindWindow {
-            return effect
-        }
-        return view.subviews.lazy.compactMap { desktopBackdrop(in: $0) }.first
     }
 
     @MainActor private static func settleLayout(_ host: NSView, window: NSWindow) {

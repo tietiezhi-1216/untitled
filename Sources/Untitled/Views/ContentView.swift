@@ -6,22 +6,33 @@ package struct ContentView: View {
     @EnvironmentObject private var store: PluginStore
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var selection: String
+    @ViewState private var columnVisibility: NavigationSplitViewVisibility = .all
     @StateObject private var marketplace = PluginMarketplaceNavigation()
 
     package init(initialSelection: String = "__store__") {
         _selection = ViewState(wrappedValue: initialSelection)
     }
 
-    private var selectedPlugin: InstalledPlugin? {
-        store.installed.first { $0.id == selection }
+    private var selectedPlugin: InstalledPlugin? { store.installed.first { $0.id == selection } }
+
+    private var sidebarSelection: Binding<String?> {
+        Binding(get: { selectedPlugin?.id ?? "__store__" }, set: { value in
+            // SwiftUI can temporarily clear the selection when reloading the list.
+            guard let value else { return }
+            if value == "__store__", selection != value {
+                marketplace.search = ""
+                marketplace.selectedID = nil
+            }
+            selection = value
+        })
     }
 
     package var body: some View {
-        HStack(spacing: 0) {
-            sidebar.frame(width: PanelLayout.sidebarWidth)
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar.navigationSplitViewColumnWidth(min: 200, ideal: PanelLayout.sidebarWidth, max: 260)
+        } detail: {
             Group {
                 if let plugin = selectedPlugin {
                     PluginWorkspaceView(pluginID: plugin.id).id(plugin.id)
@@ -30,19 +41,27 @@ package struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .panelRegion("panel.detail.column")
         }
+        .navigationTitle("")
         .frame(minWidth: 880, minHeight: 580)
-        .background { windowBackdrop }
-        .background {
-            PanelWindowAppearance(reduceTransparency: reduceTransparency)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : .clear)
         .panelRegion("panel.root")
+        #if DEBUG
+        .transformPreference(PanelLayoutBoundsKey.self) { frames in
+            // On macOS the split view hosts its columns separately. Their named
+            // coordinates begin below the native toolbar; the outer SwiftUI
+            // region reports its own origin. Translate, never resize, the root.
+            if let root = frames["panel.root"], let detail = frames["panel.detail.column"],
+               abs(detail.height - root.height) < 1 {
+                frames["panel.root"] = CGRect(x: root.minX, y: detail.minY, width: root.width, height: root.height)
+            }
+        }
+        #endif
         .coordinateSpace(name: PanelLayout.coordinateSpace)
-        .ignoresSafeArea(.container, edges: .top)
         .controlSize(.regular)
-        .onAppear {
+        .onAppear { [weak store] in
+            guard let store else { return }
             let action = openWindow
             store.showMainWindow = {
                 action(id: "main")
@@ -67,8 +86,7 @@ package struct ContentView: View {
             PluginAccessView(pluginID: selection.id).environmentObject(store)
         }
         .alert("操作未完成", isPresented: Binding(
-            get: { store.errorMessage != nil },
-            set: { if !$0 { store.errorMessage = nil } }
+            get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } }
         )) {
             Button("好") { store.errorMessage = nil }
         } message: {
@@ -76,113 +94,51 @@ package struct ContentView: View {
         }
     }
 
-    private var windowBackdrop: some View {
-        ZStack {
-            HStack(spacing: 0) {
-                if !reduceTransparency {
-                    PanelDesktopBackdrop().frame(width: PanelLayout.sidebarWidth)
-                }
-                Color(nsColor: .windowBackgroundColor)
-            }
-            if !reduceTransparency {
-                let dark = colorScheme == .dark
-                RadialGradient(colors: [Color(red: 0.81, green: 0.38, blue: 0.37).opacity(dark ? 0.27 : 0.15), .clear],
-                               center: UnitPoint(x: 0.22, y: 0.04), startRadius: 0, endRadius: 440)
-                RadialGradient(colors: [Color(red: 0.37, green: 0.36, blue: 0.76).opacity(dark ? 0.24 : 0.13), .clear],
-                               center: UnitPoint(x: 0.17, y: 0.90), startRadius: 0, endRadius: 400)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Color.clear.frame(height: PanelLayout.sidebarTopClearance)
-                .contentShape(Rectangle())
-                .panelWindowDragArea()
-                .accessibilityHidden(true)
-            PanelSearchField(text: $marketplace.search)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+        VStack(spacing: 0) {
+            PanelSearchField(text: $marketplace.search, compact: true)
                 .panelRegion("store.sidebar.search")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    navigationItem("插件商店", symbol: "storefront", id: "__store__")
-                    Text("我的插件")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 14)
-                        .padding(.bottom, 4)
-                        .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+
+            List(selection: sidebarSelection) {
+                Label("插件商店", systemImage: "storefront")
+                    .tag("__store__")
+                    .panelRegion("navigation.__store__")
+
+                Section("我的插件") {
                     ForEach(store.installed) { plugin in
-                        navigationItem(
-                            store.presentation(for: plugin.manifest).name,
-                            symbol: "puzzlepiece.extension",
-                            id: plugin.id, icon: store.presentation(for: plugin.manifest).icon,
-                            enabled: plugin.isEnabled
-                        )
-                        .contextMenu {
-                            Button("权限与能力…") { store.showPluginAccess(plugin.id) }
-                        }
+                        let presentation = store.presentation(for: plugin.manifest)
+                        Label(presentation.name, systemImage: availablePluginSymbol(presentation.icon?.symbol) ?? "puzzlepiece.extension")
+                            .lineLimit(1)
+                            .foregroundStyle(plugin.isEnabled ? .primary : .secondary)
+                            .tag(plugin.id)
+                            .help(presentation.name)
+                            .contextMenu {
+                                Button("权限与能力…") { store.showPluginAccess(plugin.id) }
+                            }
+                            .panelRegion("navigation.\(plugin.id)")
                     }
                     if store.installed.isEmpty {
                         Text("安装的插件会显示在这里")
                             .font(.caption).foregroundStyle(.secondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
             }
-            .contentMargins(.bottom, 12, for: .scrollContent)
+            .listStyle(.sidebar)
+
+            SettingsLink {
+                Label("应用设置", systemImage: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+            .panelGlassButton(capsule: true)
+            .help("应用设置（⌘,）")
+            .panelRegion("sidebar.settings")
+            .padding(.horizontal, 12).padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .modifier(PanelSidebarSurface(reduceTransparency: reduceTransparency))
-        .accessibilityElement(children: .contain)
         .panelRegion("panel.sidebar")
-    }
-
-    private func isSelected(_ id: String) -> Bool {
-        if id == "__store__" { return selectedPlugin == nil }
-        return selection == id
-    }
-
-    private func navigationItem(_ title: String, symbol: String, id: String, icon: PluginIcon? = nil, enabled: Bool = true) -> some View {
-        let active = isSelected(id)
-        return Button {
-            if id == "__store__" {
-                marketplace.search = ""
-                marketplace.selectedID = nil
-            }
-            selection = id
-        } label: {
-            HStack(spacing: 10) {
-                if let icon {
-                    PluginIconView(icon: icon, size: 22).opacity(enabled ? 1 : 0.4)
-                } else {
-                    Image(systemName: symbol)
-                        .foregroundStyle(Color.accentColor).frame(width: 22)
-                }
-                Text(title)
-            }
-                .font(.system(size: 13, weight: active ? .semibold : .medium))
-                .lineLimit(1)
-                .foregroundStyle(Color.primary.opacity(active ? 1 : 0.85))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .frame(height: 40)
-                .contentShape(Rectangle())
-                .background(
-                    active ? Color.accentColor.opacity(0.13) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 9)
-                )
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .panelRegion("navigation.\(id)")
     }
 }
