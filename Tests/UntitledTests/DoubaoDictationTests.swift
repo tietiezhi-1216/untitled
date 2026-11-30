@@ -294,6 +294,52 @@ import UntitledPluginSDK
         #expect(dependencies.microphones[0].stopped > 0)
     }
 
+    enum CompatibilityPasteCase: CaseIterable, Sendable {
+        case hiddenFocus, disabled, switchedApp, switchedWindow, secure, denied, revoked, noEditableTarget
+        case directWrite, directWriteFailed, timeLimit, cancelled
+    }
+
+    @Test(arguments: CompatibilityPasteCase.allCases) @MainActor
+    func compatibilityPasteOnlyAfterExplicitStopWithNoExposedFocus(_ scenario: CompatibilityPasteCase) async throws {
+        let d = Dependencies(), c = d.allowedController()
+        d.focusNotExposed = ![.directWrite, .directWriteFailed, .noEditableTarget].contains(scenario)
+        d.unsupported = scenario == .noEditableTarget
+        d.secure = scenario == .secure
+        d.insertionAccess = scenario != .denied
+        d.target.changed = scenario == .directWriteFailed
+        try c.savePreferences(.init(compatibilityPaste: scenario != .disabled))
+        try c.toggle()
+        try await wait { c.phase == .listening }
+        d.sessions[0].finishDelay = .milliseconds(50)
+        d.sessions[0].onTranscript?("草稿")
+        #expect(d.pastes.isEmpty && d.copies.isEmpty && d.targetCaptures == 0)
+        c.stopRecording(allowCompatibilityPaste: scenario != .timeLimit)
+        if scenario == .switchedApp { d.foreground = 456 }
+        if scenario == .switchedWindow { d.pasteWindow = 2 }
+        if scenario == .revoked { d.insertionAccess = false }
+        if scenario == .cancelled { c.cancel() }
+        try await wait { c.phase == .idle }
+        switch scenario {
+        case .hiddenFocus:
+            #expect(d.pastes.map { $0.0 } == ["下午 3 点。"] && d.pastes.map { $0.1 } == [123])
+            #expect(d.copies.isEmpty && c.acknowledgedTextLength == 0 && c.notice.contains("已发送粘贴"))
+        case .directWrite:
+            #expect(d.target.writes == ["下午 3 点。"] && d.copies.isEmpty && d.pastes.isEmpty)
+        case .cancelled: #expect(d.copies.isEmpty && d.pastes.isEmpty)
+        default:
+            #expect(d.pastes.isEmpty && d.copies == ["下午 3 点。"])
+            if scenario == .directWriteFailed { #expect(d.target.finalCalls == 1) }
+        }
+    }
+
+    @Test @MainActor func existingPreferencesDoNotOptIntoCompatibilityPaste() throws {
+        let legacy = Data(#"{"maximumSeconds":30,"inputDeviceUID":"device"}"#.utf8)
+        let baseline = try JSONDecoder().decode(DictationPreferences.self, from: legacy)
+        #expect(baseline == .init(maximumSeconds: 30, inputDeviceUID: "device"))
+        var enabled = baseline; enabled.compatibilityPaste = true
+        #expect(try JSONDecoder().decode(DictationPreferences.self, from: JSONEncoder().encode(enabled)) == enabled)
+    }
+
     @Test @MainActor func emptyFinalNeverErasesDraftOrClaimsSuccessfulPolishing() async throws {
         let dependencies = Dependencies()
         let controller = dependencies.allowedController()
@@ -1336,13 +1382,19 @@ import UntitledPluginSDK
         }
     }
 
+    private struct PasteTarget: DictationFallbackPasting {
+        let send: (String) -> DictationPasteFallback.Result
+        func deliver(_ text: String) throws -> DictationPasteFallback.Result { send(text) }
+    }
+
     @MainActor private final class Dependencies {
         var sessions: [Session] = []
         var microphones: [Microphone] = []
         let target = Target()
         var targetCaptures = 0, insertionChecks = 0, insertionAccess = true
-        var copies: [String] = []
-        var secure = false, unsupported = false, suspendStart = false
+        var copies: [String] = [], pastes: [(String, pid_t)] = []
+        var foreground: pid_t = 123, pasteWindow = 1
+        var focusNotExposed = false, secure = false, unsupported = false, suspendStart = false
         var startDelay: Duration = .zero
         var recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4)
         func controller(preferencesURL: URL? = nil, showsHUD: Bool = false) -> DoubaoDictationController {
@@ -1354,8 +1406,15 @@ import UntitledPluginSDK
                 targetCaptures += 1
                 if secure { throw DictationTargetError.secure }
                 if unsupported { throw DictationTargetError.unavailable }
+                if focusNotExposed { throw DictationTargetError.focusNotExposed }
                 return target
-            }, copyFinal: { [self] in copies.append($0) })
+            }, copyFinal: { [self] in copies.append($0) }, makePasteTarget: { [self] in
+                let pid = foreground, window = pasteWindow
+                return PasteTarget { [self] text in
+                    guard foreground == pid, pasteWindow == window else { return .notAttempted }
+                    pastes.append((text, pid)); return .sent
+                }
+            })
             controller.hasInsertionAccess = { [self] in insertionChecks += 1; return insertionAccess }
             return controller
         }

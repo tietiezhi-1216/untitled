@@ -1,4 +1,5 @@
 import Foundation
+import Carbon
 import CoreGraphics
 import AppKit
 import Testing
@@ -10,6 +11,44 @@ import UntitledPluginSDK
 @testable import UntitledComposition
 
 @Suite(.serialized) @MainActor struct DictationTextDeliveryTests {
+    enum PasteRace: CaseIterable, Sendable { case intact, focusLost, clipboardReplaced, initiallyUnsafe, controlCharacters }
+
+    @Test(arguments: PasteRace.allCases) func compatibilityPasteChecksTargetAndClipboardBeforeSending(_ race: PasteRace) throws {
+        let board = NSPasteboard(name: .init("dictation-paste-test-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        try DictationClipboard.write("original", to: board)
+        let text = race == .controlCharacters ? "定稿\n下一行" : "定稿😀"
+        var posted = 0, checks = 0
+        let result = try DictationPasteFallback.dispatch(text, validate: {
+            checks += 1
+            if checks == 2 && race == .clipboardReplaced {
+                board.clearContents(); _ = board.setString("new copy", forType: .string)
+            }
+            return race != .initiallyUnsafe && !(checks == 2 && race == .focusLost)
+        }, write: { try DictationClipboard.putFinal($0, on: board) }, revision: { board.changeCount }, post: {
+            #expect(board.string(forType: .string) == text)
+            posted += 1
+        })
+        switch race {
+        case .intact: #expect(result == .sent && posted == 1 && checks == 2)
+        case .focusLost:
+            #expect(result == .copied && posted == 0 && board.string(forType: .string) == text)
+        case .clipboardReplaced:
+            #expect(result == .clipboardChanged && posted == 0 && board.string(forType: .string) == "new copy")
+        case .initiallyUnsafe, .controlCharacters:
+            #expect(result == .notAttempted && posted == 0 && board.string(forType: .string) == "original")
+        }
+    }
+
+    @Test func compatibilityPasteEncodesExactlyOneCommandVPair() throws {
+        let pair = try #require(DictationPasteFallback.makeEvents())
+        #expect(pair.down.type == .keyDown && pair.up.type == .keyUp)
+        for event in [pair.down, pair.up] {
+            #expect(event.flags == .maskCommand)
+            #expect(event.getIntegerValueField(.keyboardEventKeycode) == kVK_ANSI_V)
+        }
+    }
+
     @Test func validatingDoesNotChangeTheOriginalUTF16SelectionOrEmitInput() async throws {
         let value = "前😀选中👨‍👩‍👧‍👦后", selection = (value as NSString).range(of: "选中👨‍👩‍👧‍👦")
         let driver = Editor(value: value, selection: selection)

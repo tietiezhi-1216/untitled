@@ -185,6 +185,16 @@ final class DictationAudioMailbox: Sendable {
     var meterReadings: AsyncStream<DictationMeterReading>? { mailbox.meterReadings }
     isolated deinit { stop() }
 
+    // AudioToolbox invokes this C callback on its own queue, not the main actor.
+    nonisolated static let inputCallback: AudioQueueInputCallback = { @Sendable context, queue, buffer, _, _, _ in
+        guard let context else { return }
+        let mailbox = Unmanaged<DictationAudioMailbox>.fromOpaque(context).takeUnretainedValue()
+        let size = Int(buffer.pointee.mAudioDataByteSize)
+        guard size <= Int(buffer.pointee.mAudioDataBytesCapacity), size % 2 == 0 else { mailbox.recordQueueError(-1); return }
+        mailbox.append(Data(bytes: buffer.pointee.mAudioData, count: size))
+        mailbox.recordQueueError(AudioQueueEnqueueBuffer(queue, buffer, 0, nil))
+    }
+
     func configureInputDevice(_ uid: String?) throws {
         guard queue == nil else { throw PluginError.invalid("请先停止录音，再选择麦克风。") }
         preferredUID = uid
@@ -201,14 +211,8 @@ final class DictationAudioMailbox: Sendable {
             mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
             mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
         var created: AudioQueueRef?
-        let status = AudioQueueNewInput(&format, { context, queue, buffer, _, _, _ in
-            guard let context else { return }
-            let mailbox = Unmanaged<DictationAudioMailbox>.fromOpaque(context).takeUnretainedValue()
-            let size = Int(buffer.pointee.mAudioDataByteSize)
-            guard size <= Int(buffer.pointee.mAudioDataBytesCapacity), size % 2 == 0 else { mailbox.recordQueueError(-1); return }
-            mailbox.append(Data(bytes: buffer.pointee.mAudioData, count: size))
-            mailbox.recordQueueError(AudioQueueEnqueueBuffer(queue, buffer, 0, nil))
-        }, Unmanaged.passUnretained(mailbox).toOpaque(), nil, nil, 0, &created)
+        let status = AudioQueueNewInput(&format, Self.inputCallback,
+                                        Unmanaged.passUnretained(mailbox).toOpaque(), nil, nil, 0, &created)
         guard status == noErr, let created else { throw PluginError.invalid("无法打开麦克风（\(status)），请检查设备与权限。") }
         queue = created
         do {

@@ -6,15 +6,18 @@ import Foundation
 struct DictationPreferences: Codable, Equatable, Sendable {
     var maximumSeconds: Int
     var inputDeviceUID: String?
-    init(maximumSeconds: Int = 180, inputDeviceUID: String? = nil) {
+    var compatibilityPaste: Bool
+    init(maximumSeconds: Int = 180, inputDeviceUID: String? = nil, compatibilityPaste: Bool = false) {
         self.maximumSeconds = maximumSeconds; self.inputDeviceUID = inputDeviceUID
+        self.compatibilityPaste = compatibilityPaste
     }
     // Ignore obsolete input-mode switches in older preferences.
-    private enum CodingKeys: String, CodingKey { case maximumSeconds, inputDeviceUID }
+    private enum CodingKeys: String, CodingKey { case maximumSeconds, inputDeviceUID, compatibilityPaste }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         maximumSeconds = try values.decodeIfPresent(Int.self, forKey: .maximumSeconds) ?? 180
         inputDeviceUID = try values.decodeIfPresent(String.self, forKey: .inputDeviceUID)
+        compatibilityPaste = try values.decodeIfPresent(Bool.self, forKey: .compatibilityPaste) ?? false
     }
     func validate() throws {
         guard (30...DoubaoASRLimits.maximumSeconds).contains(maximumSeconds) else {
@@ -73,6 +76,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private let makeMicrophone: () -> any DictationAudioSource
     private let makeTarget: () throws -> any DictationFinalInserting
     private let copyFinal: (String) throws -> Void
+    private let makePasteTarget: () -> (any DictationFallbackPasting)?
+    private var pasteTarget: (any DictationFallbackPasting)?
     private let showsHUD: Bool
     private var session: (any DoubaoSpeechSession)?
     private var microphone: (any DictationAudioSource)?
@@ -95,11 +100,13 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
          makeSession: @escaping () -> any DoubaoSpeechSession = { DoubaoASRClient() },
          makeMicrophone: @escaping () -> any DictationAudioSource = { DictationMicrophone() },
          makeTarget: @escaping () throws -> any DictationFinalInserting = { try DictationTextTarget.capture() },
-         copyFinal: @escaping (String) throws -> Void = { try DictationClipboard.putFinal($0) }) {
+         copyFinal: @escaping (String) throws -> Void = { _ = try DictationClipboard.putFinal($0) },
+         makePasteTarget: @escaping () -> (any DictationFallbackPasting)? = { DictationPasteFallback.capture() }) {
         self.preferencesURL = preferencesURL; self.showsHUD = showsHUD
         self.recognitionBudget = recognitionBudget; self.deliveryBudget = deliveryBudget
         history = DictationHistory(preferencesURL: preferencesURL)
         self.makeSession = makeSession; self.makeMicrophone = makeMicrophone; self.makeTarget = makeTarget; self.copyFinal = copyFinal
+        self.makePasteTarget = makePasteTarget
         if let preferencesURL, FileManager.default.fileExists(atPath: preferencesURL.path) {
             do {
                 let data = try Data(contentsOf: preferencesURL)
@@ -201,7 +208,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
                         }
                         try self.requirePermissions([.microphone])
                     }
-                    if self.seconds >= self.preferences.maximumSeconds { self.stopRecording() }
+                    if self.seconds >= self.preferences.maximumSeconds { self.stopRecording(allowCompatibilityPaste: false) }
                 }
             } catch {
                 guard let self, self.generation == id, !Task.isCancelled else { return }
@@ -282,10 +289,13 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         let remove = removeEscape; removeEscape = nil; remove?()
     }
 
-    func stopRecording() {
+    func stopRecording(allowCompatibilityPaste: Bool = true) {
         guard phase == .connecting || phase == .listening else { return }
         phase = .finishing; stopMeter()
         microphone?.stop(); monitor?.cancel(); monitor = nil
+        if allowCompatibilityPaste, preferences.compatibilityPaste, hasInsertionAccess() {
+            pasteTarget = makePasteTarget()
+        }
         if let id = generation { armFinishTimer(id: id, delivery: false) }
     }
     func cancel(message: String = "听写已取消。") {
@@ -307,13 +317,17 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     }
 
     /// Resolve the destination once, at the authoritative final (not key-up or the first draft).
-    /// If focus changes after capture, never resolve a second field or synthesize a paste.
+    /// After a direct write attempt, never resolve a second field or synthesize a paste.
     private func completeFinal(_ text: String, id: UUID) async throws {
         try Task.checkCancellation()
         guard generation == id, isAllowed() else { throw CancellationError() }
+        var focusNotExposed = false
         if hasInsertionAccess() {
             do { target = try makeTarget() }
-            catch { notice = error.localizedDescription }
+            catch DictationTargetError.focusNotExposed {
+                focusNotExposed = true
+                notice = DictationTargetError.focusNotExposed.localizedDescription
+            } catch { notice = error.localizedDescription }
         } else { notice = "未获辅助功能授权，无法直接插入。" }
         let attempted = target != nil
         if let target { await deliverFinal(text, to: target, id: id) }
@@ -321,16 +335,28 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         guard generation == id, isAllowed() else { throw CancellationError() }
         // Only the owning run completes the result, after the worker has acknowledged,
         // failed or been revoked. No suspension between fallback and closing this session.
-        if target == nil { copyUndeliveredFinal(text, wasAttempted: attempted) }
+        if target == nil { copyUndeliveredFinal(text, wasAttempted: attempted, focusNotExposed: focusNotExposed) }
         finalResultID = id
         releaseResources()
         await history.record(id: id, text: text)
     }
-    private func copyUndeliveredFinal(_ text: String, wasAttempted: Bool) {
+    private func copyUndeliveredFinal(_ text: String, wasAttempted: Bool, focusNotExposed: Bool) {
         let message: String
         do {
-            try copyFinal(text) // Only this path writes the clipboard; timer/worker/cancel never do.
-            message = wasAttempted ? "定稿已复制，粘贴前请核对输入框" : "定稿已复制到剪贴板"
+            let result: DictationPasteFallback.Result
+            if focusNotExposed, let pasteTarget, hasInsertionAccess() {
+                result = try pasteTarget.deliver(text)
+            } else { result = .notAttempted }
+            switch result {
+            case .notAttempted:
+                try copyFinal(text)
+                message = wasAttempted ? "定稿已复制，粘贴前请核对输入框" : "定稿已复制到剪贴板"
+            case .copied: message = "定稿已复制，未发送粘贴"
+            case .clipboardChanged: message = "剪贴板已更改，可在语音输入面板复制定稿"
+            case .sent:
+                notice = ""
+                message = "已发送粘贴，若未出字可按 ⌘V"
+            }
         } catch { message = "未能复制定稿，可在语音输入面板手动复制" }
         notice += (notice.isEmpty ? "" : " ") + message + "。"
         if let hud {
@@ -399,7 +425,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         if waveReadings.value != .quiet { waveReadings.send(.quiet) }
     }
     private func releaseResources() {
-        generation = nil; gesture = nil; disarmEscape(); stopMeter()
+        generation = nil; gesture = nil; pasteTarget = nil; disarmEscape(); stopMeter()
         finishTimer?.cancel(); finishTimer = nil; resolveDelivery()
         if let microphone { microphone.stop(); refreshAudioDiagnostics(microphone) }
         microphone = nil
