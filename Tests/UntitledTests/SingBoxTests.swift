@@ -36,6 +36,37 @@ struct SingBoxTests {
         }
     }
 
+    @Test func flatNodeSelectionPreservesRoutingAndReplacesUserSuppliedController() throws {
+        let raw = Data(#"{"outbounds":[{"type":"direct","tag":"JP Tokyo"},{"type":"direct","tag":"HK"}],"route":{"final":"HK","rules":[{"domain":"example.org","outbound":"JP Tokyo"}]},"experimental":{"clash_api":{"external_controller":"0.0.0.0:9999","external_ui":"untrusted"}}}"#.utf8)
+        let sanitized = try SingBoxConfiguration.prepare(raw)
+        let original = try SingBoxNodePlan(configuration: sanitized)
+        let group = try #require(original.groups.first)
+        #expect(group.tags == ["HK", "JP Tokyo"] && group.initial == "HK")
+        let plan = try SingBoxNodePlan(configuration: sanitized, choices: [group.id: "JP Tokyo"])
+        let endpoint = SingBoxNodeEndpoint(port: 30012)
+        let json = try #require(JSONSerialization.jsonObject(with: plan.encoded(for: endpoint)) as? [String: Any])
+        let route = try #require(json["route"] as? [String: Any])
+        #expect(route["final"] as? String == group.id)
+        #expect((route["rules"] as? [[String: String]])?.first?["outbound"] == "JP Tokyo")
+        let outbounds = try #require(json["outbounds"] as? [[String: Any]])
+        #expect(outbounds.last?["default"] as? String == "JP Tokyo")
+        let clash = try #require((json["experimental"] as? [String: [String: String]])?["clash_api"])
+        #expect(clash == ["external_controller": "127.0.0.1:30012", "secret": endpoint.secret])
+    }
+
+    @Test func configuredSelectorsKeepTheirRoutesAndFlagsDoNotGuessUnknownTags() throws {
+        let raw = Data(#"{"outbounds":[{"type":"direct","tag":"a"},{"type":"direct","tag":"b"},{"type":"selector","tag":"出口","default":"b","outbounds":["a","b"]}],"route":{"final":"出口"}}"#.utf8)
+        let plan = try SingBoxNodePlan(configuration: SingBoxConfiguration.prepare(raw), choices: ["出口": "removed"])
+        #expect(plan.groups == [.init(id: "出口", title: "出口", tags: ["a", "b"], initial: "b")])
+        let json = try #require(JSONSerialization.jsonObject(with: plan.encoded(for: nil)) as? [String: Any])
+        #expect((json["route"] as? [String: String])?["final"] == "出口")
+        #expect((json["outbounds"] as? [[String: Any]])?.count == 3)
+        #expect(SingBoxNodeRegion.infer(from: "🇯🇵 测试线路")?.flag == "🇯🇵")
+        #expect(SingBoxNodeRegion.infer(from: "中国香港 01")?.flag == "🇭🇰")
+        #expect(SingBoxNodeRegion.infer(from: "SG-01")?.flag == "🇸🇬")
+        #expect(SingBoxNodeRegion.infer(from: "Premium-usenet") == nil)
+    }
+
     @Test func profileCRUDPersistsOnlyMetadataAndKeepsPreviousStateOnFailure() throws {
         let folder = try temporary(); defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("profiles.json")
@@ -52,10 +83,12 @@ struct SingBoxTests {
         #expect(library.selected == first)
         try library.rename(first, name: "Office")
         try library.select(second)
+        try library.saveNode("出口 A", group: "选择组", for: second)
         try library.setUseSystemProxy(true)
         let loaded = try SingBoxProfiles(url: url, secrets: secrets)
         #expect(loaded.selected == second && loaded.useSystemProxy)
         #expect(loaded.profiles.map(\.name) == ["Office", "B"])
+        #expect(loaded.nodeChoices(for: first).isEmpty && loaded.nodeChoices(for: second)["选择组"] == "出口 A")
         #expect(items[second] == Data(Self.direct.utf8))
         #expect(try !String(contentsOf: url, encoding: .utf8).contains("outbounds"))
         rejectDelete = true
@@ -63,7 +96,7 @@ struct SingBoxTests {
         #expect(loaded.selected == second && loaded.profiles.count == 2)
         rejectDelete = false
         try loaded.delete(second)
-        #expect(loaded.selected == first && items[second] == nil)
+        #expect(loaded.selected == first && items[second] == nil && loaded.nodeChoices(for: second).isEmpty)
         try loaded.delete(first)
         #expect(loaded.selected == nil && items.isEmpty)
     }
@@ -128,6 +161,59 @@ struct SingBoxTests {
         try PluginComposition.makeUIRegistry().validate(manifest)
         try PluginRuntimeRegistry([SingBoxPluginRuntime()]).validate(manifest)
         #expect(manifest.permissions?.first?.isOptional == true && manifest.permissions?.first?.id == .systemProxy)
+    }
+
+    @Test func localDelayResponseRequiresTheExpectedPathAndBearerHeader() async throws {
+        let endpoint = try SingBoxKernel.nodeEndpoint()
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: endpoint.port)!)
+        let listener = try NWListener(using: parameters)
+        let (readiness, status) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { status.yield(true); status.finish() }
+            if case .failed = state { status.yield(false); status.finish() }
+            if case .cancelled = state { status.finish() }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global(qos: .utility))
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+                let request = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                let valid = request.hasPrefix("GET /proxies/HK%20One/delay?") && request.contains("timeout=5000")
+                    && request.lowercased().contains("authorization: bearer \(endpoint.secret.lowercased())")
+                let response = valid ? "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"delay\":37}" :
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .global(qos: .utility))
+        defer { listener.cancel() }
+        var states = readiness.makeAsyncIterator()
+        let ready = await states.next()
+        try #require(ready == true)
+        let api = SingBoxNodeAPI(endpoint: endpoint)
+        defer { api.cancel() }
+        let result = try await api.delay(tag: "HK One")
+        #expect(result == 37)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_SINGBOX_INTEGRATION"] == "1"))
+    func realKernelAcceptsAuthenticatedNodeSwitchWithUnicodeAndRejectsWrongToken() async throws {
+        let executable = try #require(SingBoxKernel.installedExecutable)
+        let folder = try temporary(); defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = Data(#"{"outbounds":[{"type":"direct","tag":"一"},{"type":"direct","tag":"🇯🇵 日本#2"},{"type":"selector","tag":"我的节点/组","outbounds":["一","🇯🇵 日本#2"]}]}"#.utf8)
+        let plan = try SingBoxNodePlan(configuration: SingBoxConfiguration.prepare(raw))
+        let endpoint = try SingBoxKernel.nodeEndpoint()
+        let kernel = SingBoxKernel()
+        defer { kernel.stop() }
+        try await kernel.start(configuration: plan.encoded(for: endpoint), executable: executable, directory: folder)
+        let api = SingBoxNodeAPI(endpoint: endpoint)
+        let badAPI = SingBoxNodeAPI(endpoint: .init(port: endpoint.port))
+        defer { api.cancel(); badAPI.cancel() }
+        await #expect(throws: PluginError.self) { try await badAPI.select(group: "我的节点/组", tag: "一") }
+        try await api.select(group: "我的节点/组", tag: "🇯🇵 日本#2")
+        await #expect(throws: PluginError.self) { try await api.delay(tag: "🇯🇵 日本#2", target: "https://127.0.0.1:1/") }
+        kernel.stop()
+        #expect(await kernel.waitForStop())
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_SINGBOX_INTEGRATION"] == "1"))

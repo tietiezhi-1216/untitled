@@ -5,11 +5,17 @@ struct SingBoxView: View {
     @ObservedObject var model: SingBoxController
     @ViewState private var editor: Editor?
     @ViewState private var deleting: SingBoxProfile?
+    @ViewState private var detail: ProfileDetail?
+    @ViewState private var groupID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             connection
-            configurations
+            if let detail, let profile = model.profiles.first(where: { $0.id == detail.profileID }) {
+                nodeList(detail, profile: profile)
+            } else {
+                configurations
+            }
             if let message = model.message {
                 Label(message, systemImage: "exclamationmark.circle")
                     .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
@@ -91,17 +97,25 @@ struct SingBoxView: View {
         let selected = profile.id == model.selected
         return HStack(spacing: 8) {
             Button {
-                model.report { try model.select(profile.id) }
+                model.report {
+                    let groups = try model.nodeGroups(for: profile.id)
+                    groupID = groups.first?.id
+                    detail = ProfileDetail(profileID: profile.id, groups: groups)
+                }
             } label: {
-                Label(profile.name, systemImage: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack {
+                    Label(profile.name, systemImage: selected ? "largecircle.fill.circle" : "circle")
+                        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
             Menu {
+                if !selected { Button("使用此配置") { model.report { try model.select(profile.id) } } }
                 Button("重命名…") { editor = Editor(profile: profile) }
                 Button("删除…", role: .destructive) { deleting = profile }
             } label: { Image(systemName: "ellipsis.circle") }
@@ -111,6 +125,93 @@ struct SingBoxView: View {
         }
         .padding(.vertical, 7)
         .disabled(model.busy)
+    }
+
+    private struct ProfileDetail {
+        let profileID: UUID
+        let groups: [SingBoxNodeGroup]
+    }
+
+    private func nodeList(_ detail: ProfileDetail, profile: SingBoxProfile) -> some View {
+        let canProbe = model.canProbe(profile: profile.id)
+        let selected = model.selected == profile.id
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Button("返回", systemImage: "chevron.left") {
+                    self.detail = nil
+                }
+                Text(profile.name).font(.headline).lineLimit(1)
+                Spacer()
+                if selected { Label("当前配置", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary) }
+                else {
+                    Button("使用此配置") { model.report { try model.select(profile.id) } }
+                        .disabled(model.busy)
+                }
+            }
+            Divider()
+            if detail.groups.count > 1 {
+                Picker("节点组", selection: $groupID) {
+                    ForEach(detail.groups) { group in Text(group.title).tag(Optional(group.id)) }
+                }
+            } else {
+                Text("节点").font(.headline)
+            }
+            if !canProbe && !detail.groups.isEmpty {
+                Text("启用此配置的代理后可测速。节点选择可以提前保存。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if canProbe, let message = model.nodeMessage {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+            if let group = detail.groups.first(where: { $0.id == groupID }) {
+                let current = model.chosenNode(for: group, profile: profile.id)
+                LazyVStack(spacing: 0) {
+                    ForEach(group.tags, id: \.self) { tag in
+                        nodeRow(tag, group: group, profile: profile.id, canProbe: canProbe, selected: group.selectable && tag == current)
+                        Divider()
+                    }
+                }
+            } else {
+                Text("这套配置没有可显示的出站节点。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func nodeRow(_ tag: String, group: SingBoxNodeGroup, profile: UUID, canProbe: Bool, selected: Bool) -> some View {
+        let region = SingBoxNodeRegion.infer(from: tag)
+        return HStack(spacing: 8) {
+            Button {
+                model.report { try model.chooseNode(tag, group: group, profile: profile) }
+            } label: {
+                HStack(spacing: 8) {
+                    Group {
+                        if let region { Text(verbatim: region.flag).accessibilityLabel(region.name) }
+                        else { Image(systemName: "globe").foregroundStyle(.secondary).accessibilityLabel("地区未知") }
+                    }.frame(width: 22)
+                    Text(verbatim: tag).lineLimit(1)
+                    if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true) }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!group.selectable || model.busy || model.switchingNode)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            if canProbe {
+                if model.probingNode == tag { ProgressView().controlSize(.small).accessibilityLabel("正在测速") }
+                if let result = model.nodeDelays[tag] {
+                    switch result {
+                    case .milliseconds(let delay): Text("\(delay) ms").monospacedDigit().foregroundStyle(.secondary)
+                    case .unavailable: Text("未连通").foregroundStyle(.secondary)
+                    }
+                }
+                Button("测速") { model.probeNode(tag, profile: profile) }
+                    .disabled(model.probingNode != nil)
+                    .accessibilityLabel("测速：\(tag)")
+            }
+        }
+        .padding(.vertical, 5)
     }
 
     private var status: String {

@@ -115,14 +115,26 @@ import UntitledPluginSDK
         if !child.stopping { didExit?() }
     }
 
-    private static func socketAddress<T>(_ body: (Int32, UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
+    static func nodeEndpoint() throws -> SingBoxNodeEndpoint {
+        if let port = socketAddress(port: 0, { fd, address, size -> UInt16 in
+            guard bind(fd, address, size) == 0 else { return 0 }
+            var bound = sockaddr_in(), length = size
+            let result = withUnsafeMutablePointer(to: &bound) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+            }
+            return result == 0 ? UInt16(bigEndian: bound.sin_port) : 0
+        }), port != 0, port != SingBoxConfiguration.port { return SingBoxNodeEndpoint(port: port) }
+        throw PluginError.invalid("无法分配本地节点控制端口，请重试。")
+    }
+
+    private static func socketAddress<T>(port: UInt16 = SingBoxConfiguration.port, _ body: (Int32, UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = SingBoxConfiguration.port.bigEndian
+        address.sin_port = port.bigEndian
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
         let size = socklen_t(address.sin_len)
         return withUnsafePointer(to: &address) {

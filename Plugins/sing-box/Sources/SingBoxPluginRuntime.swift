@@ -13,6 +13,16 @@ extension ActionKind {
     @Published private(set) var phase: Phase = .off
     @Published private(set) var recoveryPending = false
     @Published var message: String?
+    enum NodeDelay { case milliseconds(Int), unavailable }
+    @Published private(set) var nodeDelays: [String: NodeDelay] = [:]
+    @Published private(set) var probingNode: String?
+    @Published private(set) var switchingNode = false
+    @Published private(set) var nodeMessage: String?
+    private var nodeProfile: UUID?
+    private var nodeAPI: SingBoxNodeAPI?
+    private var nodeProbe: Task<Void, Never>?
+    private var nodeChange: Task<Void, Never>?
+    private var liveChoices: [String: String] = [:]
     private let library: SingBoxProfiles
     private let kernel = SingBoxKernel()
     private let proxy: PluginSystemProxyClient
@@ -52,7 +62,7 @@ extension ActionKind {
         if phase == .running {
             let prepared = try library.configuration(for: id)
             try library.select(id)
-            launch(prepared, replacing: true)
+            launch(prepared, profile: id, replacing: true)
         } else {
             try library.select(id)
         }
@@ -72,14 +82,15 @@ extension ActionKind {
             guard SingBoxKernel.installedExecutable != nil else {
                 throw PluginError.invalid("没有找到 sing-box。请在终端执行 brew install sing-box，安装后重试。")
             }
-            launch(try library.configuration(for: selected), replacing: false)
+            launch(try library.configuration(for: selected), profile: selected, replacing: false)
         case .starting: try stop()
         case .running: stopInteractively()
         case .stopping: break
         }
     }
 
-    private func launch(_ configuration: Data, replacing: Bool) {
+    private func launch(_ configuration: Data, profile: UUID, replacing: Bool) {
+        resetNodes()
         let token = UUID()
         generation = token
         phase = .starting
@@ -97,10 +108,14 @@ extension ActionKind {
                 guard let executable = SingBoxKernel.installedExecutable, isAllowed() else {
                     throw PluginError.invalid("插件已停用或找不到 sing-box 内核。")
                 }
-                try await kernel.start(configuration: configuration, executable: executable, directory: preferencesDirectory)
+                let plan = try SingBoxNodePlan(configuration: configuration, choices: library.nodeChoices(for: profile))
+                let endpoint = try plan.groups.isEmpty ? nil : SingBoxKernel.nodeEndpoint()
+                try await kernel.start(configuration: plan.encoded(for: endpoint), executable: executable, directory: preferencesDirectory)
                 try Task.checkCancellation()
                 guard isAllowed() else { throw PluginError.invalid("插件已停用。") }
                 if useSystemProxy && !replacing { try proxy.apply(SingBoxConfiguration.port) }
+                nodeAPI = endpoint.map(SingBoxNodeAPI.init)
+                nodeProfile = profile
                 recoveryPending = proxy.isPending()
                 phase = .running
             } catch {
@@ -118,6 +133,70 @@ extension ActionKind {
         }
     }
 
+    func nodeGroups(for profile: UUID) throws -> [SingBoxNodeGroup] {
+        try SingBoxNodePlan(configuration: library.configuration(for: profile), choices: library.nodeChoices(for: profile)).groups
+    }
+
+    func chosenNode(for group: SingBoxNodeGroup, profile: UUID) -> String {
+        if profile == nodeProfile, let selected = liveChoices[group.id] { return selected }
+        return library.nodeChoices(for: profile)[group.id].flatMap { group.tags.contains($0) ? $0 : nil } ?? group.initial
+    }
+
+    func canProbe(profile: UUID) -> Bool { phase == .running && nodeProfile == profile && nodeAPI != nil }
+
+    func chooseNode(_ tag: String, group: SingBoxNodeGroup, profile: UUID) throws {
+        guard !busy, group.selectable, group.tags.contains(tag), !switchingNode,
+              tag != chosenNode(for: group, profile: profile) else { return }
+        if profile == nodeProfile, let api = nodeAPI {
+            switchingNode = true
+            nodeMessage = nil
+            nodeChange = Task { [weak self] in
+                do {
+                    try await api.select(group: group.id, tag: tag)
+                    guard let self, !Task.isCancelled else { return }
+                    liveChoices[group.id] = tag
+                    do { try library.saveNode(tag, group: group.id, for: profile) }
+                    catch { nodeMessage = "已切换节点，但未能保存选择。" }
+                    switchingNode = false
+                    nodeChange = nil
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    nodeMessage = "无法切换节点，请检查配置后重试。"
+                    switchingNode = false
+                    nodeChange = nil
+                }
+            }
+        } else {
+            try library.saveNode(tag, group: group.id, for: profile)
+            objectWillChange.send()
+        }
+    }
+
+    func probeNode(_ tag: String, profile: UUID) {
+        guard canProbe(profile: profile), let api = nodeAPI, probingNode == nil else { return }
+        probingNode = tag
+        nodeProbe = Task { [weak self] in
+            let delay = try? await api.delay(tag: tag)
+            guard let self, !Task.isCancelled else { return }
+            nodeDelays[tag] = delay.map(NodeDelay.milliseconds) ?? .unavailable
+            probingNode = nil
+            nodeProbe = nil
+        }
+    }
+
+    private func cancelProbe() {
+        nodeProbe?.cancel(); nodeProbe = nil
+        probingNode = nil
+    }
+
+    private func resetNodes() {
+        guard nodeAPI != nil || nodeProfile != nil else { return }
+        nodeAPI?.cancel(); nodeAPI = nil; nodeProfile = nil
+        nodeChange?.cancel(); nodeChange = nil
+        cancelProbe()
+        liveChoices = [:]; nodeDelays = [:]; nodeMessage = nil; switchingNode = false
+    }
+
     func restore() throws {
         defer { recoveryPending = proxy.isPending() }
         try proxy.restore()
@@ -126,6 +205,7 @@ extension ActionKind {
     func restoreInteractively() { stopInteractively() }
 
     private func stopInteractively() {
+        resetNodes()
         let token = UUID()
         generation = token
         operation?.cancel()
@@ -151,6 +231,7 @@ extension ActionKind {
     }
 
     func stop() throws {
+        resetNodes()
         generation = UUID()
         let token = generation
         operation?.cancel()
@@ -187,6 +268,7 @@ extension ActionKind {
 
     private func coreExited() {
         guard phase == .running else { return } // Startup and intentional shutdown handle their own errors.
+        resetNodes()
         phase = .off
         message = "sing-box 意外退出。请检查所选配置后重试。"
         do { try restore() }
