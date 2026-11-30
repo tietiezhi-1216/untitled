@@ -108,6 +108,21 @@ class ReleasePlanTests(GitFixture):
         with self.assertRaisesRegex(ValueError, "HostInfo.version"):
             self.plan()
 
+    def test_documentation_only_change_still_checks_runtime_version(self):
+        self.host("1.0.0", "1", runtime_version="0.9.0")
+        self.commit()
+        self.write("README.md", "Documentation only\n")
+        with self.assertRaisesRegex(ValueError, "HostInfo.version"):
+            self.plan()
+
+    def test_build_number_must_be_canonical_and_positive(self):
+        for build in ("0", "02", "2.0"):
+            with self.subTest(build=build):
+                self.host("1.0.1", build)
+                source = self.commit()
+                with contextlib.chdir(self.main), self.assertRaisesRegex(ValueError, "CFBundleVersion"):
+                    release_plan.host_info(source)
+
     def test_zip_readme_change_requires_its_own_version(self):
         self.write("Plugins/example/README.md", "New ZIP documentation\n")
         with self.assertRaisesRegex(ValueError, "increasing its plugin version"):
@@ -118,6 +133,12 @@ class ReleasePlanTests(GitFixture):
         with self.assertRaisesRegex(ValueError, "newer than this source"):
             self.plan()
 
+    def test_unchanged_plugin_minimum_host_must_also_be_valid(self):
+        self.manifest("2.0.0", "1.0.1")
+        self.commit()
+        self.write("README.md", "Documentation only\n")
+        with self.assertRaisesRegex(ValueError, "newer than this source"):
+            self.plan()
 
     def test_maintenance_source_uses_immutable_approval_from_protected_main(self):
         self.git(self.main, "tag", "v1.0.0", self.base)
