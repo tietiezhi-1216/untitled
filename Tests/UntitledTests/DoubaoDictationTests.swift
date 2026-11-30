@@ -1039,7 +1039,7 @@ import UntitledPluginSDK
         }
         let mic = Source(), session = Session()
         session.suspendStart = connecting; session.sendDelay = .seconds(15)
-        let c = DoubaoDictationController(showsHUD: false, makeSession: { session }, makeMicrophone: { mic },
+        let c = DoubaoDictationController(showsHUD: false, makeSession: { _ in session }, makeMicrophone: { mic },
                         makeTarget: { throw DictationTargetError.unavailable }, copyFinal: { _ in Issue.record("Unexpected copy") })
         c.isAllowed = { true }; c.requirePermissions = { _ in }
         try c.toggle(); defer { c.cancel() }
@@ -1139,7 +1139,7 @@ import UntitledPluginSDK
         var copies = 0, captures = 0
         if outcome == .noFieldToField { field.active = nil }
         let c = DoubaoDictationController(preferencesURL: prefs, showsHUD: false, deliveryBudget: .milliseconds(240),
-            makeSession: { session }, makeMicrophone: { mic },
+            makeSession: { _ in session }, makeMicrophone: { mic },
             makeTarget: {
                 captures += 1
                 let bound = try field.capture()
@@ -1276,6 +1276,43 @@ import UntitledPluginSDK
         #expect(throws: PluginError.self) { try JSONDecoder().decode(PluginManifest.self, from: oldData).validate() }
     }
 
+    @Test @MainActor func providerSelectionSurvivesRestartAndAppliesOnlyToTheNextRecording() async throws {
+        let folder = temporary()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let preferencesURL = folder.appendingPathComponent("dictation.json")
+        try Data(#"{"maximumSeconds":60,"inputDeviceUID":"test.input","compatibilityPaste":true}"#.utf8)
+            .write(to: preferencesURL)
+        let dependencies = Dependencies()
+        let controller = dependencies.controller(preferencesURL: preferencesURL)
+        controller.isAllowed = { true }
+        controller.requirePermissions = { _ in }
+
+        #expect(controller.preferences == .init(maximumSeconds: 60, inputDeviceUID: "test.input", compatibilityPaste: true))
+        try controller.toggle()
+        try await wait { controller.phase == .listening }
+        #expect(dependencies.providers == [.doubao])
+
+        var settings = controller.preferences
+        settings.provider = .wechat
+        #expect(throws: PluginError.self) { try controller.savePreferences(settings) }
+        #expect(controller.preferences.provider == .doubao)
+        controller.cancel()
+        try controller.savePreferences(settings)
+
+        let reopened = dependencies.controller(preferencesURL: preferencesURL)
+        reopened.isAllowed = { true }
+        reopened.requirePermissions = { _ in }
+        #expect(reopened.preferences == settings)
+        try reopened.toggle()
+        try await wait { reopened.phase == .listening }
+        #expect(dependencies.providers == [.doubao, .wechat])
+        #expect(dependencies.sessions.map(\.started) == [1, 1])
+        #expect(dependencies.microphones.last?.configuredUID == "test.input")
+        reopened.cancel()
+        #expect(dependencies.sessions.map(\.cancelled) == [1, 1])
+    }
+
     @Test @MainActor func historyKeepsTheNewestHundredAcrossRestartAndCopiesTheFullText() async throws {
         let root = temporary(), prefs = root.appendingPathComponent("test.dictation.json")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1389,6 +1426,7 @@ import UntitledPluginSDK
 
     @MainActor private final class Dependencies {
         var sessions: [Session] = []
+        var providers: [DictationProvider] = []
         var microphones: [Microphone] = []
         let target = Target()
         var targetCaptures = 0, insertionChecks = 0, insertionAccess = true
@@ -1398,7 +1436,8 @@ import UntitledPluginSDK
         var startDelay: Duration = .zero
         var recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4)
         func controller(preferencesURL: URL? = nil, showsHUD: Bool = false) -> DoubaoDictationController {
-            let controller = DoubaoDictationController(preferencesURL: preferencesURL, showsHUD: showsHUD, recognitionBudget: recognitionBudget, deliveryBudget: deliveryBudget, makeSession: { [self] in
+            let controller = DoubaoDictationController(preferencesURL: preferencesURL, showsHUD: showsHUD, recognitionBudget: recognitionBudget, deliveryBudget: deliveryBudget, makeSession: { [self] provider in
+                providers.append(provider)
                 let session = Session(); session.suspendStart = suspendStart; session.startDelay = startDelay; sessions.append(session); return session
             }, makeMicrophone: { [self] in
                 let microphone = Microphone(); microphones.append(microphone); return microphone
@@ -1422,7 +1461,7 @@ import UntitledPluginSDK
             let result = controller(); result.isAllowed = { true }; result.requirePermissions = { _ in }; return result
         }
     }
-    @MainActor private final class Session: DoubaoSpeechSession {
+    @MainActor private final class Session: DictationSpeechSession {
         var onTranscript: ((String) -> Void)?
         var onFailure: ((Error) -> Void)?
         var started = 0, cancelled = 0, finished = 0, sentBytes = 0

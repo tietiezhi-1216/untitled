@@ -187,6 +187,17 @@ private struct DoubaoDictationPreferencesView: View {
     var body: some View {
         Form {
             Section("听写") {
+                Picker("识别服务", selection: Binding(get: { controller.preferences.provider }, set: { value in
+                    var settings = controller.preferences; settings.provider = value; save(settings)
+                })) {
+                    ForEach(DictationProvider.allCases, id: \.self) { provider in
+                        Text(provider.title).tag(provider)
+                    }
+                }
+                if controller.preferences.provider == .wechat {
+                    Text("微信支持停录后润色。听写时需运行本机 FreeASR（端口 8765）。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Picker("单次最长", selection: Binding(get: { controller.preferences.maximumSeconds }, set: { value in
                     var settings = controller.preferences; settings.maximumSeconds = value; save(settings)
                 })) {
