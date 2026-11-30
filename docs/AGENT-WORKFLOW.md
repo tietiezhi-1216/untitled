@@ -6,7 +6,7 @@
 
 ## 开发与交付
 
-1. **拉取最新代码并创建 worktree。** 开始前先检查主目录状态，保留已有工作；执行 `git fetch origin`，以最新 `origin/main` 创建本任务唯一的 `agent/<task>` 分支和独立 worktree，兼容已有 `codex/<task>`。无论主目录是否干净都使用独立 worktree，不在主目录直接开发。每个项目把任务工作树集中在自己的主检出下：`.worktrees/<task>/`，不要散放在项目同级目录或 `/tmp`。`.worktrees/` 由根 `.gitignore` 忽略；`<task>` 使用小写短横线命名，`main` 留给单独的 main 集成工作树。若工具不能指定项目内路径，新任务用普通 Git 创建；已有托管工作树仍由原工具管理，不擅自移动。记录本任务路径 / 分支、起始提交和 main 工作区位置。从仓库主检出执行，示例名称换成本任务名称：
+1. **拉取最新代码并创建 worktree。** 开始前先检查主目录状态，保留已有工作；执行 `git fetch origin`，以最新 `origin/main` 创建本任务唯一的 `agent/<task>` 分支和独立 worktree，兼容已有 `codex/<task>`。无论主目录是否干净都使用独立 worktree，不在主目录直接开发。每个项目把任务工作树集中在自己的主检出下：`.worktrees/<task>/`，不要散放在项目同级目录或 `/tmp`。`.worktrees/` 由根 `.gitignore` 忽略；`<task>` 使用小写短横线命名，不建常驻 `.worktrees/main/`。若工具不能指定项目内路径，新任务用普通 Git 创建；已有托管工作树仍由原工具管理，不擅自移动。记录本任务路径 / 分支、起始提交和 main 工作区位置。从仓库主检出执行，示例名称换成本任务名称：
 
    ```bash
    set -e
@@ -19,7 +19,7 @@
 
 2. **只在本任务 worktree 开发、验证并提交。** 先运行相关验证，检查暂存差异，只提交属于本任务的改动。准备 Markdown PR 说明，记录需求、行为、真实检查结果、风险和未验收项，不含个人路径或凭据。不要暂存主目录 / 其他任务的修改，也不 reset、clean 或 force-push。
 
-3. **推送任务分支并等待交付。** 从实际检出 main 的工作区运行收尾命令。它调用现有 PR 提交脚本推送任务分支、创建或复用 PR，并按准确的 head SHA 登记自动合并。不直接推送 `main`；只提交到本地或只推送分支都不算交付完成。举例中的路径用本任务记录替换。
+3. **推送任务分支并等待交付。** 从实际检出 `main` 的干净工作区运行收尾命令。优先使用已有检出，仅在本地 `main` 尚未检出、确需集成或运行收尾命令时，从主检出执行 `git worktree add .worktrees/my-task-integration main` 临时检出；不切换有并行改动的主检出。收尾命令推送任务分支、创建或复用 PR，并按准确的 head SHA 登记自动合并。不直接推送 `main`；只提交到本地或只推送分支都不算交付完成。举例中的路径用本任务记录替换。
 
    ```bash
    python3 "$TASK_WORKTREE/scripts/deliver-agent-task.py" \
@@ -30,7 +30,7 @@
 
 4. **核对合并和独立发布。** 收尾命令要求 PR 已是 `MERGED`、目标为 main，且 GitHub 报告的合并提交已进入 `origin/main`。自动发布按该 SHA 计划宿主和插件各自的版本。计划中有新版本时重跑 CI，签名待发布的宿主，分别发包。收尾命令实际下载相应的独立 ZIP 和 `SHA256SUMS.txt`，核对标签提交与 SHA-256。纯流程、文档或目录条目的改动按空发布计划交付。宿主发行及签名配置见 [独立发布宿主与插件](DEVELOPMENT.md#独立发布宿主与插件)。
 
-5. **归档交付、移除任务 worktree 并同步 main。** 确认任务交付通过、工作树没有未提交或未跟踪的工作，也没有其他会话继续使用；另核对被忽略的文件，先保存要保留的产物。对直接由 Git 创建的任务 worktree，收尾命令在 Git common directory 下的 `untitled-delivery/` 保存 PR、合并提交、发布记录及已有的 `dist/`，再从任务目录外执行普通的 `git worktree remove` 和 `git pull --ff-only origin main`。代码保存在 Git 历史和 PR 中，不另存一份整个检出目录。工具托管的 worktree 则用 `--keep-worktree` 先保留现场，通过原工具归档任务附件和工作区，再快进并核对本地 main。若有宿主发行，须先核对本机安装和启动。推送失败、PR 未合并、发布未完成或工作树有未保存内容时，不强制清理，保留任务现场并报告阻塞。
+5. **归档交付、移除任务 worktree 并同步 main。** 确认任务交付通过、工作树没有未提交或未跟踪的工作，也没有其他会话继续使用；另核对被忽略的文件，先保存要保留的产物。对直接由 Git 创建的任务 worktree，收尾命令在 Git common directory 下的 `untitled-delivery/` 保存 PR、合并提交、发布记录及已有的 `dist/`，再从任务目录外执行普通的 `git worktree remove` 和 `git pull --ff-only origin main`。代码保存在 Git 历史和 PR 中，不另存一份整个检出目录。工具托管的 worktree 则用 `--keep-worktree` 先保留现场，通过原工具归档任务附件和工作区，再快进并核对本地 main。若有宿主发行，须先核对本机安装和启动。推送失败、PR 未合并、发布未完成或工作树有未保存内容时，不强制清理，保留任务现场并报告阻塞。本任务临时创建的 `main` 检出用完后，确认干净、无须保留的产物且无会话使用，再从目录外执行 `git worktree remove`。只移除临时检出，不删 `main` 分支、主检出或其他任务的工作树。
 
 ## GitHub 兜底
 

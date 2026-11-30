@@ -40,7 +40,7 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 ## 分支、自动 PR、合并与发布
 
 - 默认交付流程为 **拉取最新主线并创建独立 worktree → 开发、验证及提交 → 推送并经受保护 PR 合并 → 自动签名和独立发布有新版本的产品 → 验证公开下载 → 归档交付记录并移除任务 worktree → 同步本地 main**。这是正常开发任务的持续授权。用户要求只改本地或暂停时，按其范围保留现场。需要暂缓发布的产品改动留在 Draft 或带 `no-automerge` 的 PR。
-- 每项任务先 `git fetch origin`，从最新 `origin/main` 创建独立分支 `agent/<task>` 和工作树 `<项目主检出>/.worktrees/<task>/`，兼容已有 `codex/<task>`。`.worktrees/` 不纳入版本控制；`main` 保留给单独的集成工作树。新任务不在主检出、项目同级目录或 `/tmp` 开发。记录本任务路径、分支和 main 工作区位置，只暂存、提交并推送本任务改动；不直接推送 main、force-push、关闭保护或使用管理员绕过。
+- 每项任务先 `git fetch origin`，从最新 `origin/main` 创建独立分支 `agent/<task>` 和工作树 `<项目主检出>/.worktrees/<task>/`，兼容已有 `codex/<task>`。`.worktrees/` 不纳入版本控制，不保留常驻 `.worktrees/main/`。新任务不在主检出、项目同级目录或 `/tmp` 开发。记录本任务路径、分支和 main 工作区位置，只暂存、提交并推送本任务改动；不直接推送 main、force-push、关闭保护或使用管理员绕过。
 - 完成必要验证并提交本任务改动后，从 main 工作区运行 `python3 <任务worktree>/scripts/deliver-agent-task.py --worktree <任务worktree> --body-file <PR说明.md>`。说明实际行为、验证及未验收项。收尾命令使用本机 `gh` 登录推送、创建 PR、登记受保护自动合并，随后验证合并和发布，保存交付记录。已有 PR 用 `--pr` 恢复。工具托管的 worktree 使用 `--keep-worktree`，交付验证后通过原工具归档，再同步本地 main。
 - GitHub 对同仓库、有写权限作者的 Agent 分支提供自动 PR 兜底；只处理已登记的 PR，不接管旧 PR 或 fork。CI 只读运行；有写权限的编排工作流只运行受保护 `main` 的代码，不检出或执行 PR 代码。
 - `verify` 等必需检查通过且无冲突才会合并；基线落后时正常合入 `main` 后重跑检查。失败不伪造成功，冲突不强合。需要暂停时设为 Draft 或添加 `no-automerge` 标签。
@@ -48,7 +48,7 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 - 仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED` 默认设为 `true`。每次 PR 合入受保护 main 后，`Untitled release` 按准确的合并 SHA 生成 [独立发布计划](docs/DEVELOPMENT.md#独立发布宿主与插件)，计划中有新版本时对同一 SHA 重跑只读 CI。统一使用 GitHub 标准运行器。macOS CI 和宿主构建签名使用 `macos-26`，发布计划、插件打包和 Release 上传验证使用 `ubuntu-latest`。签名凭据由受保护的 `release` 环境提供。
 - 宿主原生或随宿主编译的能力变更时递增宿主版本和构建号，同步 `HostInfo.version`，发布 `v<宿主版本>` 和应用 ZIP。宿主自动用 Developer ID 签名，正式版另完成 Apple 公证，Release 标明渠道。声明式插件包有变更时递增该插件的清单版本并发布独立 ZIP，同仓插件用 `plugin-<slug>-v<版本>`，独立仓库使用自己的标签。需要新宿主能力的插件声明最低兼容版本，流水线验证已公开的兼容宿主。纯文档和流程改动按空发布计划交付。
 - 流水线验证 Release 已公开，并从公开链接下载资产核对 SHA-256。本机 Agent 收尾时再次核对对应标签、版本、下载与 SHA-256，按本机应用交付规则完成验收，再保存产物和交付记录。确认任务 worktree 已交付、干净且没有会话继续使用后，归档必要记录与产物，再从 worktree 外用普通 `git worktree remove` 移除自行创建的工作树，不用 `--force`，不动别的任务。推送、合并、发布或归档受阻时保留现场并说明原因。
-- 清理后在干净、确实检出 main 的工作区执行 `git pull --ff-only origin main`，核对本地 main 与最新 `origin/main` 一致。main 已在其他 worktree 检出时在该处同步。原主目录有并行改动时保留现场。交付分别核对源码、发布资产、本机安装及真机验证。
+- 在干净、确实检出 `main` 的工作区执行 `git pull --ff-only origin main`，核对与最新 `origin/main` 一致。优先用已有的干净 `main` 检出；没有时，仅在集成或收尾需要时临时创建项目内的 `main` 工作树，用完确认干净后从目录外移除。保留 `main` 分支，不切换有并行改动的主检出。交付分别核对源码、发布资产、本机安装及真机验证。
 - 配置、权限、事件安全边界和恢复流程见 [Agent 自动交付](docs/AGENT-WORKFLOW.md)。
 
 ## 本机应用交付
