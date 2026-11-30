@@ -1,11 +1,12 @@
 import SwiftUI
+import UntitledPluginSDK
 
 struct XiaomiRemoteMappingGrid: View {
     @ObservedObject var controls: XiaomiRemoteControls
     @Binding var selection: XiaomiRemoteButton
     @Binding var gesture: XiaomiButtonGesture
     let isTalking: Bool
-    @State private var physicalLayout = true
+    @ViewState private var physicalLayout = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

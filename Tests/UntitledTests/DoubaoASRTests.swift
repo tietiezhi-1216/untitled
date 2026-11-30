@@ -1,3 +1,4 @@
+import AudioToolbox
 import Foundation
 import Testing
 import UntitledPluginSDK
@@ -111,6 +112,29 @@ struct DoubaoASRTests {
         #expect(ending.result(segments, skipCleanup: true) == nil)
         ending.sessionFinished = true
         #expect(ending.result(segments) == "第一句。下一句。")
+    }
+
+    @Test @MainActor func audioQueueCallbackAcceptsBackgroundDelivery() async {
+        let mailbox = DictationAudioMailbox()
+        let callback = DictationMicrophone.inputCallback
+        await withCheckedContinuation { done in
+            DispatchQueue(label: "dictation.audio-callback.test").async {
+                dispatchPrecondition(condition: .notOnQueue(.main))
+                var sample: UInt8 = 0
+                var time = AudioTimeStamp()
+                withUnsafeMutablePointer(to: &sample) { sample in
+                    // An odd byte count must be rejected before using the queue handle.
+                    // This exercises the actual C callback without opening a device.
+                    var buffer = AudioQueueBuffer(mAudioDataBytesCapacity: 1, mAudioData: UnsafeMutableRawPointer(sample),
+                                                  mAudioDataByteSize: 1, mUserData: nil, mPacketDescriptionCapacity: 0,
+                                                  mPacketDescriptions: nil, mPacketDescriptionCount: 0)
+                    callback(Unmanaged.passUnretained(mailbox).toOpaque(), OpaquePointer(sample), &buffer, &time, 0, nil)
+                }
+                done.resume()
+            }
+        }
+        #expect(throws: PluginError.self) { try mailbox.validate() }
+        #expect(mailbox.diagnostics().capturedBytes == 0)
     }
 
     @Test func audioDiagnosticsDistinguishNoCallbacksSilenceAndSignal() throws {

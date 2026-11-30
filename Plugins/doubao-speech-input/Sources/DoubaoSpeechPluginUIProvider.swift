@@ -159,9 +159,10 @@ private struct DictationHistoryList: View {
         try write(text, to: board)
     }
 
-    /// Only an authoritative, undelivered result comes here. Prepare the plain-text item
-    /// before claiming the board; do not read/save old data, synthesize Cmd-V, or retry.
-    static func putFinal(_ text: String, on board: NSPasteboard = .general) throws {
+    /// Prepare only the authoritative final before claiming the board. Do not read or
+    /// save old data. The receipt lets compatibility paste refuse a newer clipboard item.
+    @discardableResult
+    static func putFinal(_ text: String, on board: NSPasteboard = .general) throws -> Int {
         let item = NSPasteboardItem()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= DoubaoASRLimits.textLength,
@@ -171,6 +172,7 @@ private struct DictationHistoryList: View {
         }
         let claim = board.prepareForNewContents(with: .currentHostOnly)
         guard board.changeCount == claim, board.writeObjects([item]) else { throw PluginError.invalid("剪贴板写入未确认。") }
+        return claim
     }
     static func write(_ text: String, to board: NSPasteboard = .general) throws {
         board.clearContents()
@@ -191,6 +193,11 @@ private struct DoubaoDictationPreferencesView: View {
                     Text("30 秒").tag(30); Text("1 分钟").tag(60)
                     Text("3 分钟").tag(180); Text("5 分钟").tag(300)
                 }
+                Toggle("兼容粘贴（⌘V）", isOn: Binding(get: { controller.preferences.compatibilityPaste }, set: { value in
+                    var settings = controller.preferences; settings.compatibilityPaste = value; save(settings)
+                }))
+                Text("用于没有公开焦点的应用。请先点好输入框，结束听写后不要切换窗口。Untitled 会复制定稿并尝试粘贴一次，无法确认是否贴入。")
+                    .font(.caption).foregroundStyle(.secondary)
             }.disabled(controller.isBusy)
             DictationHistorySettings(history: controller.history, clearCurrent: controller.clearResult)
                 .disabled(controller.isBusy)

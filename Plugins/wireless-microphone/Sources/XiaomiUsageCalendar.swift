@@ -1,8 +1,9 @@
 import SwiftUI
+import UntitledPluginSDK
 
 struct XiaomiUsageCalendar: View {
     @ObservedObject var journal: WirelessMicrophoneJournal
-    @State private var selected = Date()
+    @ViewState private var selected = Date()
     private var calendar: Calendar { .autoupdatingCurrent }
 
     var body: some View {

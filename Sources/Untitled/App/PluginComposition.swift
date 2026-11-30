@@ -4,6 +4,7 @@ import UntitledHost
 import UntitledPluginCapture
 import UntitledPluginSharing
 import UntitledPluginSpeech
+import UntitledPluginSingBox
 
 /// The only assembly point that knows which native modules ship with this app.
 @MainActor enum PluginComposition {
@@ -14,6 +15,7 @@ import UntitledPluginSpeech
         let active = runtime ?? PluginRuntimeRegistry([
             SharingPluginRuntime(defaults: nil, isolated: true),
             WirelessMicrophonePluginRuntime(),
+            SingBoxPluginRuntime(),
             DoubaoSpeechPluginRuntime(),
             CapturePluginRuntime(directory: nil, usesLiveHistory: false),
         ])
@@ -47,7 +49,7 @@ extension PluginStore {
         let capture = CapturePluginRuntime(directory: captureDirectory,
             usesLiveHistory: directory == nil && captureDirectory == nil, usesLiveMouseRouting: directory == nil,
             factory: captureFactory)
-        let runtime = PluginRuntimeRegistry([sharing, wireless, dictation, capture])
+        let runtime = PluginRuntimeRegistry([sharing, wireless, dictation, capture, SingBoxPluginRuntime()])
         self.init(runtime: runtime, directory: directory, startupError: startupError,
                   uiRegistry: uiRegistry ?? PluginComposition.makeUIRegistry(runtime: runtime),
                   permissions: permissions ?? PluginComposition.makePermissionCenter(runtime: runtime),

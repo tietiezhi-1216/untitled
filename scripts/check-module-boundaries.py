@@ -24,6 +24,7 @@ def main():
         "UntitledPluginCapture": ("screenshot",),
         "UntitledPluginSharing": ("peripheral-sharing", "wireless-microphone"),
         "UntitledPluginSpeech": ("doubao-speech-input",),
+        "UntitledPluginSingBox": ("sing-box",),
     }
     interface = {"UntitledPluginSDK", "UntitledHost"}
     expected = {

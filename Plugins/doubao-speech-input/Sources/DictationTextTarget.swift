@@ -5,11 +5,12 @@ import Carbon
 import os
 
 enum DictationTargetError: LocalizedError {
-    case secure, unavailable, changed, unconfirmed
+    case secure, unavailable, focusNotExposed, changed, unconfirmed
     var errorDescription: String? {
         switch self {
         case .secure: "安全输入或密码框中不插入听写文字。"
         case .unavailable: "未找到可安全写入的当前输入框。"
+        case .focusNotExposed: "当前应用未向辅助功能公开焦点。"
         case .changed: "投递期间输入焦点、选区或原文已改变，已停止写入。"
         case .unconfirmed: "输入框未确认完整写入，未重发。"
         }
@@ -293,6 +294,81 @@ private final class DictationDeliveryCancellation: Sendable {
     }
 }
 
+@MainActor protocol DictationFallbackPasting {
+    func deliver(_ text: String) throws -> DictationPasteFallback.Result
+}
+
+/// Opt-in fallback for apps that expose a window but no focused element. Never
+/// follows a failed or unconfirmed write, and never activates an app or sends Return.
+@MainActor enum DictationPasteFallback {
+    enum Result: Equatable { case notAttempted, copied, clipboardChanged, sent }
+
+    private static func foregroundPID() -> pid_t? {
+        guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated,
+              app.processIdentifier > 0, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        return app.processIdentifier
+    }
+
+    /// Anchor only the window at the explicit stop gesture. No field, text or
+    /// clipboard is read until the service final has established the delivery route.
+    static func capture() -> (any DictationFallbackPasting)? {
+        guard let pid = foregroundPID(), !IsSecureEventInputEnabled() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let window = focusedWindow(in: app), foregroundPID() == pid else { return nil }
+        return Destination(pid: pid, app: app, window: window)
+    }
+
+    private struct Destination: DictationFallbackPasting {
+        let pid: pid_t
+        let app: AXUIElement
+        let window: AXUIElement
+
+        func deliver(_ text: String) throws -> Result {
+            guard foregroundPID() == pid, !IsSecureEventInputEnabled(), CGPreflightPostEventAccess(),
+                  let events = makeEvents() else { return .notAttempted }
+            let board = NSPasteboard.general
+            return try dispatch(text, validate: {
+                guard foregroundPID() == pid, !IsSecureEventInputEnabled(),
+                      let current = focusedWindow(in: app), CFEqual(window, current) else { return false }
+                // Abort if a focused element appears, or AX returns a communication error.
+                do { guard try DictationAXState.focusedElement(in: app) == nil else { return false } }
+                catch { return false }
+                return foregroundPID() == pid && !IsSecureEventInputEnabled()
+            }, write: { try DictationClipboard.putFinal($0, on: board) }, revision: { board.changeCount }, post: {
+                events.down.postToPid(pid); events.up.postToPid(pid)
+            })
+        }
+    }
+
+    static func makeEvents() -> (down: CGEvent, up: CGEvent)? {
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return nil }
+        down.flags = .maskCommand; up.flags = .maskCommand
+        return (down, up)
+    }
+
+    static func dispatch(_ text: String, validate: () -> Bool, write: (String) throws -> Int,
+                         revision: () -> Int, post: () -> Void) throws -> Result {
+        // Don't send line breaks or other controls to an uninspectable target (e.g. a shell).
+        guard !text.isEmpty, sameText(text, DictationTextTarget.keyboardSafeText(text)), validate() else { return .notAttempted }
+        let claim = try write(text)
+        let stillValid = validate()
+        guard revision() == claim else { return .clipboardChanged }
+        guard stillValid else { return .copied }
+        post()
+        return .sent // Dispatch provides no proof that the receiver accepted the paste.
+    }
+
+    private static func focusedWindow(in app: AXUIElement) -> AXUIElement? {
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        return (window as! AXUIElement)
+    }
+}
+
 private actor DictationAXWorker {
     private let state: DictationAXState
     init(state: sending DictationAXState) { self.state = state }
@@ -313,10 +389,7 @@ private final class DictationAXState {
         guard !IsSecureEventInputEnabled() else { throw DictationTargetError.secure }
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.2)
-        guard let focused = attribute(application, kAXFocusedUIElementAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else {
-            throw DictationTargetError.unavailable
-        }
-        let element = focused as! AXUIElement
+        guard let element = try focusedElement(in: application) else { throw DictationTargetError.focusNotExposed }
         AXUIElementSetMessagingTimeout(element, 0.2)
         try requireNonSecure(element)
         try requireEditable(element)
@@ -372,6 +445,16 @@ private final class DictationAXState {
         try validateFocus()
         try Task.checkCancellation()
         try cancellation.withCurrent(foreground: pid) { down.postToPid(pid); up.postToPid(pid) }
+    }
+    fileprivate static func focusedElement(in application: AXUIElement) throws -> AXUIElement? {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value) {
+        case .noValue, .attributeUnsupported: return nil
+        case .success:
+            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { throw DictationTargetError.unavailable }
+            return (value as! AXUIElement)
+        default: throw DictationTargetError.unavailable
+        }
     }
     private static func requireNonSecure(_ element: AXUIElement) throws {
         var subrole: CFTypeRef?

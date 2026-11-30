@@ -84,7 +84,8 @@ import QuartzCore
     let style: DictationHUDStyle
     private let content = NSView(), viewport = NSView()
     private let caption: DictationCaptionView
-    private let status = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "听写中")
+    private let statusIcon = NSImageView()
     private let readings: CurrentValueSubject<DictationMeterReading, Never>?
     private let now: () -> TimeInterval
     private(set) var wave: DictationWaveView?
@@ -107,14 +108,19 @@ import QuartzCore
         super.init(frame: NSRect(origin: .zero, size: size))
         setAccessibilityElement(true); setAccessibilityRole(.staticText)
         setAccessibilityHelp("使用听写快捷键结束。定稿优先插入当前输入框，否则复制；取消不提交草稿")
-        status.setAccessibilityElement(false)
-        status.alignment = .center; status.textColor = .secondaryLabelColor
-        status.font = .systemFont(ofSize: 12, weight: .medium); status.lineBreakMode = .byTruncatingTail
+        status.setAccessibilityElement(false); statusIcon.setAccessibilityElement(false)
+        status.alignment = .center; status.textColor = .labelColor
+        status.font = .systemFont(ofSize: 12, weight: .medium); status.lineBreakMode = .byClipping
+        statusIcon.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        statusIcon.contentTintColor = .secondaryLabelColor
+        statusIcon.imageScaling = .scaleProportionallyDown
         viewport.clipsToBounds = true
         let wave = DictationWaveView(frame: .zero, now: now)
         self.wave = wave
         content.addSubview(liquid); content.addSubview(wave)
-        viewport.addSubview(caption); content.addSubview(viewport); content.addSubview(status)
+        viewport.addSubview(caption); content.addSubview(viewport)
+        content.addSubview(statusIcon); content.addSubview(status)
     }
     required init?(coder: NSCoder) { nil }
     isolated deinit { stop() }
@@ -139,10 +145,13 @@ import QuartzCore
     func display(_ next: DictationCaptionSlice, finishing: Bool) {
         let t = now(), opening = openedAt == nil && !next.line.isEmpty
         if opening { openedAt = t }
-        self.slice = next; self.finishing = finishing
+        self.slice = next
+        if self.finishing != finishing {
+            self.finishing = finishing
+            status.stringValue = finishing ? "定稿中" : "听写中"
+        }
         setAccessibilityLabel(finishing ? "正在定稿" : "听写预览")
         setAccessibilityValue(next.summary)
-        status.stringValue = finishing ? "正在定稿…" : "正在听写…"
         captionLayoutWidth = caption.display(next, reduceMotion: reduceMotion, fittingWidth: { [self] measured in
             if !next.line.isEmpty { widen(for: measured, opening: opening, at: t) }
             return style.captionWidth(in: targetWidth)
@@ -204,9 +213,29 @@ import QuartzCore
                                width: captionLayoutWidth, height: captionHeight)
         viewport.alphaValue = Self.smooth((openness - style.captionFadeStart) / (0.92 - style.captionFadeStart))
         viewport.isHidden = slice.line.isEmpty || viewport.alphaValue == 0
-        status.isHidden = !slice.line.isEmpty || (!finishing && openedAt == nil)
-        status.frame = viewport.frame
+        layoutStatus(in: size)
         if (wasOpening && openness == 1) || (resized && widening == nil) { window?.invalidateShadow() }
+    }
+
+    private func layoutStatus(in size: CGSize) {
+        guard slice.line.isEmpty, finishing || openedAt != nil else {
+            status.isHidden = true; statusIcon.isHidden = true
+            return
+        }
+        // Status has its own centred row rather than the clipped subtitle inset.
+        let natural = status.intrinsicContentSize
+        let width = ceil(natural.width), height = ceil(natural.height)
+        let iconSide: CGFloat = 12, gap: CGFloat = 6
+        let showIcon = finishing && statusIcon.image != nil && width + iconSide + gap + 16 <= size.width
+        let rowWidth = width + (showIcon ? iconSide + gap : 0)
+        let leading = ((size.width - rowWidth) / 2).rounded(.down)
+        status.isHidden = width > size.width
+        status.frame = CGRect(x: leading + (showIcon ? iconSide + gap : 0), y: ((size.height - height) / 2).rounded(.down),
+                              width: width, height: height)
+        statusIcon.isHidden = !showIcon
+        if showIcon {
+            statusIcon.frame = CGRect(x: leading, y: ((size.height - iconSide) / 2).rounded(.down), width: iconSide, height: iconSide)
+        }
     }
 
     private func sampleLight(at t: TimeInterval) {

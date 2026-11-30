@@ -1,0 +1,272 @@
+import Combine
+import Foundation
+import SwiftUI
+import UntitledHost
+import UntitledPluginSDK
+
+extension ActionKind {
+    static let singBoxToggle = Self(rawValue: "singbox.toggle")
+}
+
+@MainActor final class SingBoxController: ObservableObject {
+    enum Phase { case off, starting, running, stopping }
+    @Published private(set) var phase: Phase = .off
+    @Published private(set) var recoveryPending = false
+    @Published var message: String?
+    private let library: SingBoxProfiles
+    private let kernel = SingBoxKernel()
+    private let proxy: PluginSystemProxyClient
+    private let preferencesDirectory: URL
+    private let isAllowed: () -> Bool
+    private let requireSystemProxy: () throws -> Void
+    private var operation: Task<Void, Never>?
+    private var generation = UUID()
+    var profiles: [SingBoxProfile] { library.profiles }
+    var selected: UUID? { library.selected }
+    var useSystemProxy: Bool { library.useSystemProxy }
+    var busy: Bool { phase == .starting || phase == .stopping }
+
+    init(library: SingBoxProfiles, proxy: PluginSystemProxyClient, directory: URL,
+         isAllowed: @escaping () -> Bool, requireSystemProxy: @escaping () throws -> Void) {
+        self.library = library; self.proxy = proxy; preferencesDirectory = directory
+        self.isAllowed = isAllowed; self.requireSystemProxy = requireSystemProxy
+        recoveryPending = proxy.isPending()
+        kernel.didExit = { [weak self] in self?.coreExited() }
+    }
+
+    func add(name: String, configuration: String) throws {
+        try library.add(name: name, configuration: configuration)
+        objectWillChange.send()
+    }
+    func rename(_ id: UUID, name: String) throws {
+        try library.rename(id, name: name)
+        objectWillChange.send()
+    }
+    func delete(_ id: UUID) throws {
+        if id == selected, phase != .off { try stop() }
+        try library.delete(id)
+        objectWillChange.send()
+    }
+    func select(_ id: UUID) throws {
+        guard selected != id, !busy else { return }
+        if phase == .running {
+            let prepared = try library.configuration(for: id)
+            try library.select(id)
+            launch(prepared, replacing: true)
+        } else {
+            try library.select(id)
+        }
+        objectWillChange.send()
+    }
+    func setUseSystemProxy(_ use: Bool) {
+        guard phase == .off else { return }
+        report { try library.setUseSystemProxy(use); objectWillChange.send() }
+    }
+    func toggle() throws {
+        switch phase {
+        case .off:
+            guard isAllowed() else { throw PluginError.invalid("请先启用「代理」插件。") }
+            if recoveryPending { try restore() }
+            guard let selected else { throw PluginError.invalid("请先粘贴并保存一套配置。") }
+            if useSystemProxy { try requireSystemProxy() }
+            guard SingBoxKernel.installedExecutable != nil else {
+                throw PluginError.invalid("没有找到 sing-box。请在终端执行 brew install sing-box，安装后重试。")
+            }
+            launch(try library.configuration(for: selected), replacing: false)
+        case .starting: try stop()
+        case .running: stopInteractively()
+        case .stopping: break
+        }
+    }
+
+    private func launch(_ configuration: Data, replacing: Bool) {
+        let token = UUID()
+        generation = token
+        phase = .starting
+        message = nil
+        operation = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.generation == token { self.operation = nil } }
+            do {
+                if replacing {
+                    // Keep the system pointed at the same loopback endpoint; do not temporarily route apps directly.
+                    kernel.stop()
+                    guard await kernel.waitForStop() else { throw PluginError.invalid("旧内核尚未停止，请重试。") }
+                }
+                try Task.checkCancellation()
+                guard let executable = SingBoxKernel.installedExecutable, isAllowed() else {
+                    throw PluginError.invalid("插件已停用或找不到 sing-box 内核。")
+                }
+                try await kernel.start(configuration: configuration, executable: executable, directory: preferencesDirectory)
+                try Task.checkCancellation()
+                guard isAllowed() else { throw PluginError.invalid("插件已停用。") }
+                if useSystemProxy && !replacing { try proxy.apply(SingBoxConfiguration.port) }
+                recoveryPending = proxy.isPending()
+                phase = .running
+            } catch {
+                guard generation == token else { return }
+                var failure = error.localizedDescription
+                do { try restore() }
+                catch { failure += "\n原系统代理尚未恢复：\(error.localizedDescription)" }
+                kernel.stop()
+                phase = .stopping
+                if !(await kernel.waitForStop()), !Task.isCancelled { failure += "\n内核没有在预期时间内退出。" }
+                guard generation == token else { return }
+                phase = .off
+                message = failure
+            }
+        }
+    }
+
+    func restore() throws {
+        defer { recoveryPending = proxy.isPending() }
+        try proxy.restore()
+    }
+
+    func restoreInteractively() { stopInteractively() }
+
+    private func stopInteractively() {
+        let token = UUID()
+        generation = token
+        operation?.cancel()
+        phase = .stopping
+        message = nil
+        operation = Task { [weak self] in
+            guard let self else { return }
+            do { try restore() }
+            catch {
+                // macOS may expire the admin right during a long-running connection.
+                await proxy.requestRecoveryAuthorization()
+                guard generation == token, !Task.isCancelled else { return }
+                do { try restore() }
+                catch { message = "原系统代理尚未恢复：\(error.localizedDescription)" }
+            }
+            kernel.stop()
+            let stopped = await kernel.waitForStop()
+            guard generation == token else { return }
+            phase = .off
+            if !stopped, message == nil { message = "内核没有在预期时间内退出。请检查本地端口后重试。" }
+            operation = nil
+        }
+    }
+
+    func stop() throws {
+        generation = UUID()
+        let token = generation
+        operation?.cancel()
+        message = nil
+        let wait = phase != .off
+        phase = wait ? .stopping : .off
+        defer {
+            kernel.stop()
+            operation = wait ? Task { [weak self] in
+                guard let self else { return }
+                let stopped = await kernel.waitForStop()
+                guard generation == token else { return }
+                phase = .off
+                if !stopped { message = "内核没有在预期时间内退出。请检查本地端口后重试。" }
+                operation = nil
+            } : nil
+        }
+        try restore()
+    }
+
+    func prepareForQuit() async -> Bool {
+        var restored = true
+        do { try stop() }
+        catch {
+            await proxy.requestRecoveryAuthorization()
+            do { try restore() }
+            catch { message = error.localizedDescription; restored = false }
+        }
+        let stopped = await kernel.waitForStop()
+        return stopped && restored
+    }
+
+    func removeProfiles() throws { try library.removeAll() }
+
+    private func coreExited() {
+        guard phase == .running else { return } // Startup and intentional shutdown handle their own errors.
+        phase = .off
+        message = "sing-box 意外退出。请检查所选配置后重试。"
+        do { try restore() }
+        catch { message = "sing-box 意外退出，原系统代理尚未恢复：\(error.localizedDescription)" }
+    }
+
+    func report(_ work: () throws -> Void) {
+        message = nil
+        do { try work() }
+        catch { message = error.localizedDescription }
+    }
+}
+
+@MainActor package final class SingBoxPluginRuntime: NativePluginRuntime {
+    package let actions: Set<ActionKind> = [.singBoxToggle]
+    package var actionPresentation: [ActionKind: PluginActionPresentation] {
+        [.singBoxToggle: .init(title: "开启或关闭代理", symbol: "network", detail: "代理", minimumHostVersion: "0.13.60")]
+    }
+    private var controllers: [String: SingBoxController] = [:]
+    package init() {}
+
+    private func library(for id: String, in host: PluginStore) throws -> SingBoxProfiles {
+        try SingBoxProfiles(url: host.pluginPreferencesDirectory.appendingPathComponent(id + ".profiles.json"), secrets: .init(pluginID: id))
+    }
+    private func controller(for id: String, in host: PluginStore) throws -> SingBoxController {
+        if let existing = controllers[id] { return existing }
+        let controller = SingBoxController(library: try library(for: id, in: host), proxy: host.systemProxyClient(for: id),
+            directory: host.pluginPreferencesDirectory, isAllowed: { [weak host] in
+                host?.enabledPlugin(id, allowing: .singBoxToggle) != nil
+            }, requireSystemProxy: { [weak host] in
+                guard let host else { throw PluginError.invalid("宿主已关闭。") }
+                try host.permissionClient(for: id).require([.systemProxy])
+            })
+        controllers[id] = controller
+        return controller
+    }
+
+    package func registerUI(in registry: PluginUIRegistry) {
+        registry.register(SingBoxUIProvider(makeController: controller))
+    }
+    package func perform(_ command: PluginCommand, for pluginID: String, in host: PluginStore) async throws {
+        guard command.action == .singBoxToggle, host.enabledPlugin(pluginID, allowing: .singBoxToggle) != nil else { return }
+        try controller(for: pluginID, in: host).toggle()
+    }
+    private func stop(_ id: String, in host: PluginStore) throws {
+        if let controller = controllers[id] { try controller.stop() }
+        else { try host.systemProxyClient(for: id).restore() }
+    }
+    package func didSetEnabled(_ plugin: InstalledPlugin, in host: PluginStore) {
+        if !plugin.isEnabled { reportStop(plugin.id, in: host) }
+    }
+    package func didReplace(_ previous: InstalledPlugin, with plugin: InstalledPlugin, in host: PluginStore) {
+        reportStop(plugin.id, in: host)
+    }
+    private func reportStop(_ id: String, in host: PluginStore) {
+        do { try stop(id, in: host) }
+        catch { host.errorMessage = "代理已停止，但未能恢复原系统代理：\(error.localizedDescription)" }
+    }
+    package func willUninstall(_ plugin: InstalledPlugin, in host: PluginStore) throws {
+        try stop(plugin.id, in: host)
+        if let controller = controllers[plugin.id] { try controller.removeProfiles() }
+        else { try library(for: plugin.id, in: host).removeAll() }
+        controllers[plugin.id] = nil
+    }
+    package func prepareForQuit() async -> Bool {
+        var success = true
+        for controller in controllers.values {
+            if !(await controller.prepareForQuit()) { success = false }
+        }
+        return success
+    }
+}
+
+@MainActor private struct SingBoxUIProvider: PluginUIProvider {
+    let makeController: (String, PluginStore) throws -> SingBoxController
+    func register(in registry: PluginUIRegistry) {
+        registry.component("singbox.workspace", requiredActions: [.singBoxToggle]) { context in
+            do { return AnyView(SingBoxView(model: try makeController(context.pluginID, context.store))) }
+            catch { return AnyView(ContentUnavailableView("无法打开代理插件", systemImage: "exclamationmark.triangle",
+                                                          description: Text(error.localizedDescription))) }
+        }
+    }
+}

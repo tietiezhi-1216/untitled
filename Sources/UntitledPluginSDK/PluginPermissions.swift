@@ -15,6 +15,7 @@ package struct HostPermissionID: RawRepresentable, Hashable, Codable, Sendable {
     package static let bluetooth = Self(rawValue: "system.bluetooth")
     package static let microphone = Self(rawValue: "system.microphone")
     package static let notifications = Self(rawValue: "system.notifications")
+    package static let systemProxy = Self(rawValue: "system.proxy")
 }
 
 package struct PluginPermissionDeclaration: Codable, Equatable, Sendable {

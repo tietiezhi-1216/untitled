@@ -9,7 +9,7 @@ struct XiaomiRemoteBindingEditor: View {
     let connected: Bool
     let reportError: (Error) -> Void
     @Binding var selectedGesture: XiaomiButtonGesture
-    @State private var libraryName = ""
+    @ViewState private var libraryName = ""
 
     var body: some View {
         GroupBox("按键配置") {

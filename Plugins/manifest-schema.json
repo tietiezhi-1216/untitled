@@ -197,6 +197,7 @@
         ],
         "properties": {
           "id": {
+            "description": "Host-registered permission ID; system.proxy is an optional system capability.",
             "type": "string",
             "minLength": 1,
             "maxLength": 100,

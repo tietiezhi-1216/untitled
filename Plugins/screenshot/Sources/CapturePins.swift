@@ -38,6 +38,25 @@ enum CapturePinPlacement {
         let y = min(max(safe.minY, topLeft.y - size.height), safe.maxY - size.height)
         return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
+
+    /// Leave a grip on at least one display without forcing the pin onto the primary screen.
+    static func reachable(_ frame: CGRect, on displays: [CGRect]) -> CGRect {
+        var nearest = frame
+        var closest = CGFloat.infinity
+        for area in displays where !area.isEmpty {
+            let gripWidth = min(32, frame.width, area.width)
+            let gripHeight = min(32, frame.height, area.height)
+            let x = min(max(frame.minX, area.minX + gripWidth - frame.width), area.maxX - gripWidth)
+            let y = min(max(frame.minY, area.minY + gripHeight - frame.height), area.maxY - gripHeight)
+            let distance = hypot(x - frame.minX, y - frame.minY)
+            if distance == 0 { return frame }
+            if distance < closest {
+                closest = distance
+                nearest.origin = CGPoint(x: x, y: y)
+            }
+        }
+        return nearest
+    }
 }
 
 @MainActor final class CapturePinManager: ObservableObject {
@@ -165,8 +184,9 @@ enum CapturePinPlacement {
         if let panel = panels[id] {
             // “定位 / 恢复” is an explicit request to find the pin. Normal dragging,
             // visibility changes, and startup never pull an offscreen pin back.
-            if !NSScreen.screens.contains(where: { !$0.visibleFrame.intersection(panel.frame).isEmpty }) {
-                panel.center()
+            let displays = NSScreen.screens.map(\.visibleFrame)
+            if !displays.contains(where: { $0.intersects(panel.frame) }) {
+                panel.positionPin(CapturePinPlacement.reachable(panel.frame, on: displays))
             }
             panel.makeKeyAndOrderFront(nil)
         }

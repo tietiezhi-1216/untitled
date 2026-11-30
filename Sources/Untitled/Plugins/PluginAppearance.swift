@@ -7,6 +7,7 @@ package struct PluginPresentation: Codable, Equatable, Sendable, Identifiable {
     package let repository: URL
     package let version: String
     package let name: String
+    package var displayName: String? = nil
     package let summary: String
     package let icon: PluginIcon?
     package var readmeURL: URL? = nil
@@ -38,6 +39,10 @@ package struct PluginPresentationIndex: Sendable {
               plugins.allSatisfy({ $0.icon == nil || (try? $0.icon?.validate()) != nil }) else { return Self(plugins: []) }
         return Self(plugins: plugins)
     }()
+
+    package func displayName(id: String, repository: URL) -> String? {
+        plugins.first { $0.id == id && $0.repository == repository }?.displayName
+    }
 
     package func appearance(id: String, repository: URL, version: String) -> PluginPresentation? {
         plugins.first { candidate in

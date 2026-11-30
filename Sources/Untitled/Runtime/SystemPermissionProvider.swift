@@ -42,6 +42,7 @@ import AppKit
                 .bluetooth, "蓝牙", "用于连接小米语音遥控器及读取按住语音键时的音频。", "antenna.radiowaves.left.and.right", "Bluetooth",
                 status: bluetoothStatus, request: requestBluetooth),
             HostNativeCapabilities.notificationDriver,
+            SystemProxyAuthorization.shared.driver,
         ]
     }
     private static func make(
