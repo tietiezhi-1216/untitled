@@ -53,7 +53,8 @@ struct UntitledApp: App {
                     }
                 }
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowStyle(.automatic)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1040, height: 720)
         .onChange(of: appearance, initial: true) { _, appearance in
             // 在应用层统一更新窗口与 SwiftUI 内容；nil 会恢复系统外观继承。

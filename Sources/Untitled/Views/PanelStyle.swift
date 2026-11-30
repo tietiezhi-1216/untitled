@@ -151,6 +151,40 @@ struct PanelIcon: View {
     }
 }
 
+/// Shell-only SF Symbol icon inside a macOS 26 Liquid Glass squircle badge (ignores legacy bundled PNGs).
+struct PanelPluginSymbolIcon: View {
+    var icon: PluginIcon?
+    var fallbackSymbol = "puzzlepiece.extension"
+    var size: CGFloat = 48
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let symbol = icon?.symbol ?? fallbackSymbol
+        let tint = icon?.color ?? .accentColor
+        let corner = size * 0.26
+        let glyph = Image(systemName: symbol)
+            .font(.system(size: size * 0.44, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+
+        Group {
+            #if compiler(>=6.2)
+            if !reduceTransparency, #available(macOS 26, *) {
+                glyph
+                    .glassEffect(.regular.tint(tint.opacity(0.18)), in: .rect(cornerRadius: corner))
+            } else {
+                glyph
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+            }
+            #else
+            glyph
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+            #endif
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Shared chrome for native Buttons and Menus in the plugin header.
 struct PluginHeaderIconStyle: ButtonStyle {
     var prominent = false
@@ -165,6 +199,7 @@ struct PluginHeaderIconStyle: ButtonStyle {
         let prominent: Bool
         @Environment(\.isEnabled) private var enabled
         @Environment(\.colorSchemeContrast) private var contrast
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         @ViewState private var hovered = false
 
         private var fill: Color {
@@ -176,18 +211,32 @@ struct PluginHeaderIconStyle: ButtonStyle {
         }
 
         var body: some View {
-            label
+            let base = label
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.42))
                 .frame(width: PanelLayout.headerActionSize, height: PanelLayout.headerActionSize)
+                .contentShape(Circle())
+                .onHover { hovered = $0 }
+            #if compiler(>=6.2)
+            if !reduceTransparency, #available(macOS 26, *) {
+                let glass: Glass = prominent && enabled ? .regular.tint(.accentColor).interactive() : .regular.interactive()
+                base.glassEffect(glass, in: .circle)
+            } else {
+                fallbackFace(base)
+            }
+            #else
+            fallbackFace(base)
+            #endif
+        }
+
+        private func fallbackFace(_ content: some View) -> some View {
+            content
                 .background(fill, in: Circle())
                 .overlay {
                     Circle()
                         .strokeBorder(Color.primary.opacity(contrast == .increased ? 0.25 : 0.09))
                         .allowsHitTesting(false)
                 }
-                .contentShape(Circle())
-                .onHover { hovered = $0 }
         }
     }
 }
@@ -229,7 +278,17 @@ struct PluginHeaderHoverTracking: NSViewRepresentable {
             tracking = area
         }
 
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); dismiss() }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            dismiss()
+            if window != nil { updateTrackingAreas() }
+        }
+
+        override func layout() {
+            super.layout()
+            if window != nil && tracking == nil { updateTrackingAreas() }
+        }
+
         override func viewDidHide() { super.viewDidHide(); dismiss() }
 
         override func mouseEntered(with event: NSEvent) {
@@ -336,16 +395,17 @@ extension View {
     }
 
     @ViewBuilder
-    func panelGlassButton(prominent: Bool = false, circular: Bool = false) -> some View {
+    func panelGlassButton(prominent: Bool = false, circular: Bool = false, capsule: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
+            let shape: ButtonBorderShape = circular ? .circle : (capsule ? .capsule : .roundedRectangle(radius: 10))
             if prominent {
                 self.buttonStyle(.glassProminent)
-                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .buttonBorderShape(shape)
                     .controlSize(.regular)
             } else {
                 self.buttonStyle(.glass)
-                    .buttonBorderShape(circular ? .circle : .roundedRectangle(radius: 8))
+                    .buttonBorderShape(shape)
                     .controlSize(.regular)
             }
         } else {
@@ -356,6 +416,10 @@ extension View {
         if prominent { self.buttonStyle(.borderedProminent) }
         else { self.buttonStyle(.bordered) }
         #endif
+    }
+
+    func panelInteractiveGlassCapsule() -> some View {
+        modifier(PanelInteractiveGlassCapsule())
     }
 
     @ViewBuilder
@@ -431,6 +495,46 @@ struct PanelSearchField: View {
     }
 }
 
+struct PanelGlassContainer<Content: View>: View {
+    let spacing: CGFloat
+    let content: Content
+
+    init(spacing: CGFloat = 10, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct PanelInteractiveGlassCapsule: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if !reduceTransparency, #available(macOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content.background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+        }
+        #else
+        content.background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+        #endif
+    }
+}
+
 private struct PanelSearchSurface: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var compact: Bool
@@ -438,7 +542,7 @@ private struct PanelSearchSurface: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if !reduceTransparency, #available(macOS 26, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: compact ? 15 : 10))
+            content.glassEffect(.regular.interactive(), in: .capsule)
         } else {
             content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
         }

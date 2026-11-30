@@ -166,10 +166,8 @@ struct PluginMarketplaceTests {
                     let header = try #require(observation.frames["store.card.\(plugin.id).header"])
                     let identity = try #require(observation.frames["store.card.\(plugin.id).identity"])
                     let action = try #require(observation.frames["store.card.\(plugin.id).action"])
-                    let preview = try #require(observation.frames["store.card.\(plugin.id).preview"])
+                    #expect(observation.frames["store.card.\(plugin.id).preview"] == nil)
                     #expect(identity.maxX < action.minX)
-                    #expect(header.maxY < preview.minY)
-                    #expect(abs(preview.width / preview.height - 1.6) < 0.02)
                     #expect(card.insetBy(dx: -1, dy: -1).contains(header))
                     return card
                 }.sorted { $0.minY < $1.minY }
@@ -177,23 +175,11 @@ struct PluginMarketplaceTests {
                 #expect(cards.allSatisfy { $0.minY >= controls.maxY && $0.minX >= 27 && $0.maxX <= width - 27 })
                 let firstRow = cards.filter { abs($0.minY - (cards.first?.minY ?? 0)) < 1 }
                 #expect(firstRow.count == 2)
-                let scroll = try #require(galleryScroll(in: host))
-                let indicator = try #require(scroll.verticalScroller as? PanelGalleryScroller)
-                let indicatorFrame = indicator.convert(indicator.bounds, to: host)
-                let lastCardEdge = try #require(cards.map(\.maxX).max())
-                #expect(abs(host.bounds.maxX - indicatorFrame.maxX - 8) < 1)
-                #expect(indicatorFrame.minX - lastCardEdge >= 7)
-                #expect(scroll.scrollerStyle == .legacy && !scroll.autohidesScrollers)
-                if appearance == .darkAqua && width == 815 {
-                    try await Task.sleep(for: .milliseconds(1250))
-                }
-                #expect(indicator.isEnabled && !indicator.isHiddenOrHasHiddenAncestor && indicator.alphaValue == 1)
                 try snapshot(host, filename: "store-\(appearance.rawValue)-\(Int(width)).png")
                 navigation.search = "语音输入"
                 await settle(host, window: window)
-                let matches = observation.frames.keys.filter { $0.hasPrefix("store.card.") && !$0.hasSuffix(".header") && !$0.hasSuffix(".identity") && !$0.hasSuffix(".action") && !$0.hasSuffix(".preview") }
+                let matches = observation.frames.keys.filter { $0.hasPrefix("store.card.") && !$0.hasSuffix(".header") && !$0.hasSuffix(".identity") && !$0.hasSuffix(".action") }
                 #expect(matches.count == 1)
-                #expect(!indicator.isEnabled)
                 if appearance == .darkAqua && width == 815 {
                     navigation.search = "效率工具"
                     await settle(host, window: window)

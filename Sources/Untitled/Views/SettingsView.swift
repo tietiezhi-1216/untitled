@@ -46,27 +46,29 @@ struct PermissionManagementView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                if let request = permissions.pendingRequest {
-                    let missing = request.permissions.contains { permissions.status($0) != .authorized }
-                    Text(missing ? "「\(request.name)」需要授权" : "已就绪，请返回「\(request.name)」重试")
-                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    Button {
-                        permissions.pendingRequest = nil
-                    } label: {
-                        Image(systemName: "xmark")
+            PanelGlassContainer(spacing: 10) {
+                HStack(spacing: 12) {
+                    if let request = permissions.pendingRequest {
+                        let missing = request.permissions.contains { permissions.status($0) != .authorized }
+                        Text(missing ? "「\(request.name)」需要授权" : "已就绪，请返回「\(request.name)」重试")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        Button {
+                            permissions.pendingRequest = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .panelGlassButton(circular: true)
+                        .help("关闭提示").accessibilityLabel("关闭权限提示")
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("关闭提示").accessibilityLabel("关闭权限提示")
+                    Spacer(minLength: 0)
+                    Button {
+                        permissions.refresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .panelGlassButton(circular: true)
+                    .help("刷新权限状态").accessibilityLabel("刷新权限状态")
                 }
-                Spacer(minLength: 0)
-                Button {
-                    permissions.refresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .help("刷新权限状态").accessibilityLabel("刷新权限状态")
             }
             .padding(.horizontal, 24).padding(.top, 16)
 
@@ -125,6 +127,7 @@ private struct PermissionRow: View {
                     } label: {
                         Text(permissions.requesting == descriptor.id ? "请求中" : "授权").frame(minWidth: 56)
                     }
+                    .panelGlassButton(prominent: needed, capsule: true)
                     .disabled(permissions.requesting != nil)
                     .accessibilityIdentifier("host.permission.\(descriptor.id.rawValue).request")
                     .frame(width: 88, alignment: .trailing)
@@ -134,6 +137,7 @@ private struct PermissionRow: View {
                     } label: {
                         Text("系统设置").frame(minWidth: 56)
                     }
+                    .panelGlassButton(capsule: true)
                     .accessibilityIdentifier("host.permission.\(descriptor.id.rawValue).settings")
                     .frame(width: 88, alignment: .trailing)
                 }

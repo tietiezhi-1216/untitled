@@ -19,81 +19,130 @@ struct PluginStoreDetailView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button(action: goBack) { Label("返回", systemImage: "chevron.left") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                Spacer()
-                Link(destination: item.presentation.repository) {
-                    Label("源码", systemImage: "arrow.up.right").foregroundStyle(.secondary)
-                }
-            }
-            .font(.callout).padding(.horizontal, PanelLayout.contentInset).frame(height: 58)
-
-            HStack(alignment: .top, spacing: 20) {
-                PluginIconView(icon: item.presentation.icon, size: 64)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(item.presentation.name).font(.system(size: 24, weight: .semibold)).layoutPriority(1)
-                        Text(item.author).font(.callout).foregroundStyle(.secondary)
-                    }.lineLimit(1)
-                    Text(item.presentation.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2)
-                    HStack(spacing: 10) {
-                        Text("v\(item.version)")
-                        if let installed, hasUpdate { Text("已安装 v\(installed.manifest.version)") }
-                    }.font(.caption).foregroundStyle(.tertiary)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 8).padding(.bottom, 22)
-
-            HStack(spacing: 12) {
-                if let installed {
-                    if hasUpdate, let entry = item.entry {
-                        Button("更新") { Task { await store.install(entry) } }.panelGlassButton(prominent: true)
-                            .disabled(store.isInstalling)
+            PanelGlassContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button(action: goBack) { Label("返回", systemImage: "chevron.left") }
+                        .panelGlassButton(capsule: true)
+                    Spacer()
+                    Link(destination: item.presentation.repository) {
+                        Label("源码", systemImage: "arrow.up.right")
                     }
-                    Button("打开插件") { openPlugin(item.id) }.panelGlassButton(prominent: !hasUpdate)
-                    Toggle("启用", isOn: Binding(get: { installed.isEnabled }, set: { store.setEnabled($0, pluginID: item.id) }))
-                        .toggleStyle(.switch).controlSize(.small).fixedSize().padding(.leading, 4)
-                    Menu {
-                        Button("卸载插件…", role: .destructive) { confirmUninstall = true }
-                    } label: { Image(systemName: "ellipsis").frame(width: 18, height: 18) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("插件管理")
-                } else if let entry = item.entry {
-                    Button("安装") { Task { await store.install(entry) } }.panelGlassButton(prominent: true)
-                        .disabled(store.isInstalling)
+                    .panelGlassButton(capsule: true)
+                    if installed != nil {
+                        Menu {
+                            Button("卸载插件…", role: .destructive) { confirmUninstall = true }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .menuStyle(.button)
+                        .menuIndicator(.hidden)
+                        .panelGlassButton(circular: true)
+                        .fixedSize()
+                        .help("插件管理")
+                        .accessibilityLabel("插件管理")
+                    }
                 }
-                if store.isInstalling { ProgressView().controlSize(.small) }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.bottom, 24).panelRegion("store.detail.actions")
-
-            HStack {
-                Picker("插件详情", selection: $tab) {
-                    Text("说明").tag("说明")
-                    Text("信息").tag("信息")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
-                Spacer()
-            }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.bottom, 16)
-            PanelDivider()
+            .font(.callout)
+            .padding(.horizontal, PanelLayout.contentInset)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
 
             ScrollView {
-                Group {
-                    if tab == "信息" { information }
-                    else if isLoading { ProgressView("正在加载说明…").frame(maxWidth: .infinity).padding(.top, 40) }
-                    else if let readme, !readme.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        PluginReadmeView(markdown: readme, repository: item.presentation.repository, readmeURL: item.presentation.readmeURL)
-                    } else {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text(loadError ?? "这个版本尚未提供说明文档。").foregroundStyle(.secondary)
-                            if loadError != nil { Button("重新加载") { Task { await loadDocumentation() } }.panelGlassButton() }
-                            Link("前往源码仓库", destination: item.presentation.repository)
-                        }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(alignment: .center, spacing: 20) {
+                        PanelPluginSymbolIcon(icon: item.presentation.icon, size: 72)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(item.presentation.name)
+                                .font(.system(size: 24, weight: .bold))
+                                .lineLimit(1)
+                            Text(item.presentation.summary)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Text(item.author)
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        PanelGlassContainer(spacing: 10) {
+                            HStack(spacing: 10) {
+                                if let installed {
+                                    if hasUpdate, let entry = item.entry {
+                                        Button("更新") { Task { await store.install(entry) } }
+                                            .panelGlassButton(prominent: true, capsule: true)
+                                            .disabled(store.isInstalling)
+                                    }
+                                    Button("打开插件") { openPlugin(item.id) }
+                                        .panelGlassButton(prominent: !hasUpdate, capsule: true)
+                                    Toggle("启用", isOn: Binding(get: { installed.isEnabled }, set: { store.setEnabled($0, pluginID: item.id) }))
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
+                                        .labelsHidden()
+                                        .help(installed.isEnabled ? "停用插件" : "启用插件")
+                                        .accessibilityLabel("启用插件")
+                                } else if let entry = item.entry {
+                                    Button("安装") { Task { await store.install(entry) } }
+                                        .panelGlassButton(prominent: true, capsule: true)
+                                        .disabled(store.isInstalling)
+                                }
+                                if store.isInstalling { ProgressView().controlSize(.small) }
+                            }
+                        }
+                        .fixedSize()
+                        .panelRegion("store.detail.actions")
                     }
+
+                    metadataStrip
+
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Picker("插件详情", selection: $tab) {
+                                Text("说明").tag("说明")
+                                Text("信息").tag("信息")
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 160)
+                            Spacer()
+                        }
+
+                        Divider().opacity(0.45)
+
+                        Group {
+                            if tab == "信息" {
+                                information
+                            } else if isLoading {
+                                ProgressView("正在加载说明…")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 40)
+                            } else if let readme, !readme.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                PluginReadmeView(markdown: readme, repository: item.presentation.repository, readmeURL: item.presentation.readmeURL)
+                            } else {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    Text(loadError ?? "这个版本尚未提供说明文档。")
+                                        .foregroundStyle(.secondary)
+                                    if loadError != nil {
+                                        Button("重新加载") { Task { await loadDocumentation() } }
+                                            .panelGlassButton(capsule: true)
+                                    }
+                                    Link("前往源码仓库", destination: item.presentation.repository)
+                                }
+                                .font(.callout)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .panelRegion("store.detail.documentation")
                 }
-                .padding(PanelLayout.contentInset)
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, 8)
+                .padding(.bottom, 32)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).panelRegion("store.detail.documentation")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: item.id + item.version) { await loadDocumentation() }
@@ -105,8 +154,55 @@ struct PluginStoreDetailView: View {
         } message: { Text("将移除插件的本地配置，并释放它的快捷键。") }
     }
 
+    private var metadataStrip: some View {
+        let statusText = installed.map { $0.isEnabled ? "已启用" : "已停用" } ?? "未安装"
+        let versionText = if let installed, hasUpdate {
+            "v\(item.version)（当前 v\(installed.manifest.version)）"
+        } else {
+            "v\(item.version)"
+        }
+        return HStack(spacing: 0) {
+            metadataCell("版本", versionText)
+            metadataDivider
+            metadataCell("作者", item.author)
+            metadataDivider
+            metadataCell("状态", statusText)
+            if let installed {
+                metadataDivider
+                metadataCell("最低宿主", installed.manifest.minimumHostVersion)
+            }
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        }
+    }
+
+    private var metadataDivider: some View {
+        Divider()
+            .frame(height: 28)
+            .opacity(0.45)
+    }
+
+    private func metadataCell(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 10)
+    }
+
     private var information: some View {
-        Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 18) {
+        Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 16) {
             infoRow("作者", item.author)
             infoRow("插件标识", item.id)
             infoRow("版本", item.version)
@@ -116,7 +212,15 @@ struct PluginStoreDetailView: View {
                 infoRow("状态", installed.isEnabled ? "已启用" : "已停用")
             }
         }
-        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        .font(.callout)
+        .textSelection(.enabled)
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        }
     }
 
     private func infoRow(_ label: String, _ value: String) -> some View {

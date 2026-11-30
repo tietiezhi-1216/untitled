@@ -83,58 +83,108 @@ struct PluginStoreView: View {
 
     private var marketplace: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
                 Text(title)
-                    .font(.system(size: 28, weight: .bold)).lineLimit(1)
+                    .font(.system(size: 26, weight: .bold))
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle()).panelWindowDragArea().panelRegion("panel.title")
-                Menu {
-                    Picker("排序", selection: $navigation.sort) {
-                        ForEach(PluginStoreSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Toggle("仅显示未安装", isOn: $navigation.onlyUninstalled)
-                    Divider()
-                    Button("刷新商店", systemImage: "arrow.clockwise") { Task { await store.refreshCatalog() } }
+                    .contentShape(Rectangle())
+                    .panelWindowDragArea()
+                    .panelRegion("panel.title")
+                PanelGlassContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Menu {
+                            Picker("排序", selection: $navigation.sort) {
+                                ForEach(PluginStoreSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            Toggle("仅显示未安装", isOn: $navigation.onlyUninstalled)
+                            Divider()
+                            Link("开发插件", destination: HostInfo.repository.appendingPathComponent("tree/main/Plugins"))
+                        } label: {
+                            Label("筛选", systemImage: "line.3.horizontal.decrease")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .menuStyle(.button)
+                        .panelGlassButton(capsule: true)
+                        .fixedSize()
+                        .help("筛选与排序")
+                        .panelRegion("store.filter")
+
+                        Button {
+                            Task { await store.refreshCatalog() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .panelGlassButton(circular: true)
                         .disabled(store.isRefreshing)
-                    Button("从 ZIP 安装…", systemImage: "square.and.arrow.down", action: importPackage)
+                        .help("刷新商店")
+                        .accessibilityLabel("刷新商店")
+
+                        Button(action: importPackage) {
+                            Image(systemName: "square.and.arrow.down")
+                        }
+                        .panelGlassButton(circular: true)
                         .disabled(store.isInstalling)
-                    Link("开发插件", destination: HostInfo.repository.appendingPathComponent("tree/main/Plugins"))
-                } label: {
-                    Text("筛选")
+                        .help("从 ZIP 安装…")
+                        .accessibilityLabel("从 ZIP 安装插件")
+
+                        SettingsLink {
+                            Image(systemName: "gearshape")
+                        }
+                        .panelGlassButton(circular: true)
+                        .help("应用设置（⌘,）")
+                        .accessibilityLabel("应用设置")
+                    }
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.visible)
-                .foregroundStyle(Color.accentColor).font(.system(size: 13, weight: .medium))
-                .fixedSize().panelRegion("store.filter")
             }
-            .padding(.horizontal, PanelLayout.contentInset).padding(.top, 64).padding(.bottom, 18)
+            .padding(.horizontal, PanelLayout.contentInset)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
             .panelRegion("panel.header")
-            PanelDivider().padding(.bottom, 28)
+
+            PanelDivider().padding(.bottom, 12)
 
             if let error = store.catalogError {
                 HStack(spacing: 12) {
-                    Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    Button("重试") { Task { await store.refreshCatalog() } }.panelGlassButton()
-                }.padding(.horizontal, PanelLayout.contentInset).padding(.bottom, 16)
+                    Button("重试") { Task { await store.refreshCatalog() } }
+                        .panelGlassButton(capsule: true)
+                }
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.bottom, 12)
             }
 
-            PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
-                LazyVGrid(columns: [GridItem(.flexible(minimum: 250), spacing: 26), GridItem(.flexible(minimum: 250), spacing: 26)],
-                          alignment: .leading, spacing: 34) {
+            ScrollView {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(minimum: 250), spacing: 28),
+                        GridItem(.flexible(minimum: 250), spacing: 28),
+                    ],
+                    alignment: .leading,
+                    spacing: 0
+                ) {
                     ForEach(items) { item in
-                        PluginStoreCard(item: item, openPlugin: openPlugin) { navigation.selectedID = item.id }
+                        PluginStoreRow(item: item, openPlugin: openPlugin) {
+                            navigation.selectedID = item.id
+                        }
                     }
                 }
-                .padding(.bottom, 36)
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.bottom, 28)
             }
-            .panelRegion("store.gallery").frame(maxWidth: .infinity, maxHeight: .infinity)
+            .panelRegion("store.gallery")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 if store.isRefreshing && store.catalog.isEmpty {
                     ProgressView("正在加载插件…")
                 } else if items.isEmpty {
                     ContentUnavailableView(
-                        navigation.search.isEmpty ? "暂无插件" : "没有找到插件", systemImage: "magnifyingglass",
-                        description: Text(navigation.search.isEmpty ? "可从筛选菜单导入 ZIP。" : "试试其他关键词。")
+                        navigation.search.isEmpty ? "暂无插件" : "没有找到插件",
+                        systemImage: "magnifyingglass",
+                        description: Text(navigation.search.isEmpty ? "可点击右上角导入插件 ZIP 包。" : "试试其他关键词。")
                     )
                 }
             }
@@ -154,57 +204,84 @@ struct PluginStoreView: View {
     }
 }
 
-private struct PluginStoreCard: View {
+private struct PluginStoreRow: View {
     @EnvironmentObject private var store: PluginStore
-    @Environment(\.colorScheme) private var scheme
     @ViewState private var isAcquiring = false
+    @ViewState private var hovered = false
     let item: PluginStoreItem
     let openPlugin: (String) -> Void
     let select: () -> Void
 
     private var actionTitle: String { item.hasUpdate ? "更新" : (item.plugin == nil ? "获取" : "打开") }
+
     var body: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 10) {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
                 Button(action: select) {
                     HStack(spacing: 12) {
-                        PluginIconView(icon: item.presentation.icon, size: 50)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.presentation.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
-                            Text(item.author).font(.system(size: 10)).foregroundStyle(.tertiary)
-                        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        PanelPluginSymbolIcon(icon: item.presentation.icon, size: 48)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.presentation.name)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(item.presentation.summary)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel("\(item.presentation.name)，查看详情")
                 .panelRegion("store.card.\(item.id).identity")
-                VStack(spacing: 5) {
+
+                VStack(spacing: 4) {
                     Button {
                         if let entry = item.entry, item.plugin == nil || item.hasUpdate {
                             isAcquiring = true
                             Task { await store.install(entry); isAcquiring = false }
-                        } else { openPlugin(item.id) }
+                        } else {
+                            openPlugin(item.id)
+                        }
                     } label: {
                         Group {
-                            if isAcquiring { ProgressView().controlSize(.small) }
-                            else { Text(actionTitle).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.accentColor) }
+                            if isAcquiring {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(actionTitle)
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
                         }
-                        .frame(width: 66, height: 27)
-                        .background(scheme == .dark ? Color.white.opacity(0.94) : Color.primary.opacity(0.065), in: Capsule())
-                        .contentShape(Capsule())
+                        .frame(minWidth: 50)
                     }
-                    .buttonStyle(.plain).disabled(store.isInstalling)
+                    .panelGlassButton(prominent: item.hasUpdate, capsule: true)
+                    .disabled(store.isInstalling)
                     .accessibilityLabel("\(actionTitle)\(item.presentation.name)")
                     .panelRegion("store.card.\(item.id).action")
-                    Text(item.plugin == nil ? "适用于 Mac" : (item.plugin?.isEnabled == false ? "已停用" : "已安装"))
-                        .font(.system(size: 9)).foregroundStyle(.tertiary)
+
+                    if let plugin = item.plugin {
+                        Text(plugin.isEnabled ? "已安装" : "已停用")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
-            .frame(height: 62).panelRegion("store.card.\(item.id).header")
-            Button(action: select) { PluginPromotionView(presentation: item.presentation) }
-                .buttonStyle(.plain).accessibilityLabel("\(item.presentation.name)，查看说明")
-                .panelRegion("store.card.\(item.id).preview")
+            .padding(.vertical, 14)
+            .padding(.horizontal, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(hovered ? 0.045 : 0))
+            )
+            .onHover { hovered = $0 }
+            .panelRegion("store.card.\(item.id).header")
+
+            Divider()
+                .opacity(0.35)
+                .padding(.leading, 72)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .panelRegion("store.card.\(item.id)")

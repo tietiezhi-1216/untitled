@@ -6,10 +6,9 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
     @ViewState private var selection: String
+    @ViewState private var columnVisibility: NavigationSplitViewVisibility = .all
     @StateObject private var marketplace = PluginMarketplaceNavigation()
 
     init(initialSelection: String = "__store__") {
@@ -20,12 +19,25 @@ struct ContentView: View {
         store.installed.first { $0.id == selection }
     }
 
+    private var sidebarSelectionBinding: Binding<String?> {
+        Binding(
+            get: { selectedPlugin == nil ? "__store__" : selection },
+            set: { newValue in
+                let target = newValue ?? "__store__"
+                if target == "__store__" {
+                    marketplace.search = ""
+                    marketplace.selectedID = nil
+                }
+                selection = target
+            }
+        )
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
-                .frame(width: PanelLayout.sidebarWidth)
-            Divider()
-                .opacity(0.45)
+                .navigationSplitViewColumnWidth(min: 200, ideal: PanelLayout.sidebarWidth, max: 260)
+        } detail: {
             Group {
                 if let plugin = selectedPlugin {
                     PluginWorkspaceView(pluginID: plugin.id).id(plugin.id)
@@ -33,27 +45,31 @@ struct ContentView: View {
                     PluginStoreView(navigation: marketplace) { selection = $0 }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background((selectedPlugin == nil ? PanelPalette.store(scheme) : PanelPalette.content(scheme)).opacity(contentBackgroundOpacity))
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .background {
+                if reduceTransparency {
+                    selectedPlugin == nil ? PanelPalette.store(scheme) : PanelPalette.content(scheme)
+                }
+            }
         }
+        .navigationTitle("")
         .frame(minWidth: 880, minHeight: 580)
         .background {
             if reduceTransparency {
                 PanelPalette.window(scheme)
-            } else {
-                ZStack {
-                    PanelWindowBackdrop()
-                    PanelPalette.window(scheme).opacity(0.96)
-                }
             }
         }
-        .background {
-            PanelWindowChromeAccessor()
-                .allowsHitTesting(false)
-        }
         .panelRegion("panel.root")
+        #if DEBUG
+        .transformPreference(PanelLayoutBoundsKey.self) { frames in
+            if let root = frames["panel.root"],
+               let sidebar = frames["panel.sidebar"],
+               root.minY == 0, sidebar.minY > 0, abs(sidebar.height - root.height) < 1 {
+                frames["panel.root"] = CGRect(x: root.minX, y: sidebar.minY, width: root.width, height: root.height)
+            }
+        }
+        #endif
         .coordinateSpace(name: PanelLayout.coordinateSpace)
-        .ignoresSafeArea(.container, edges: .top)
         .controlSize(.regular)
         .onAppear {
             let action = openWindow
@@ -86,111 +102,52 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Color.clear
-                .frame(height: PanelLayout.windowControlsHeight)
-                .contentShape(Rectangle())
-                .panelWindowDragArea()
-                .panelRegion("panel.windowControls")
-            PanelSearchField(text: $marketplace.search, compact: true)
-                .padding(.horizontal, 16).padding(.bottom, 20)
-                .panelRegion("store.sidebar.search")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    navigationItem("插件商店", symbol: "storefront", id: "__store__")
-                    Text("我的插件")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 22)
-                        .padding(.bottom, 4)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(store.installed) { plugin in
-                        navigationItem(
-                            store.presentation(for: plugin.manifest).name,
-                            symbol: "puzzlepiece.extension",
-                            id: plugin.id, icon: store.presentation(for: plugin.manifest).icon,
-                            enabled: plugin.isEnabled
-                        )
-                    }
-                    if store.installed.isEmpty {
-                        Text("安装的插件会显示在这里")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                    }
+        List(selection: sidebarSelectionBinding) {
+            Label("插件商店", systemImage: "storefront")
+                .font(.system(size: 13, weight: selectedPlugin == nil ? .semibold : .medium))
+                .tag("__store__")
+                .panelRegion("navigation.__store__")
+
+            Section("我的插件") {
+                ForEach(store.installed) { plugin in
+                    let presentation = store.presentation(for: plugin.manifest)
+                    Label(presentation.name, systemImage: presentation.icon?.symbol ?? "puzzlepiece.extension")
+                        .font(.system(size: 13, weight: selection == plugin.id ? .semibold : .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(plugin.isEnabled ? .primary : .secondary)
+                        .tag(plugin.id)
+                        .help(presentation.name)
+                        .panelRegion("navigation.\(plugin.id)")
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
+                if store.installed.isEmpty {
+                    Text("安装的插件会显示在这里")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                }
             }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PanelSearchField(text: $marketplace.search, compact: true)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+                .panelRegion("store.sidebar.search")
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             SettingsLink {
                 Label("应用设置", systemImage: "gearshape")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
+            .panelGlassButton(capsule: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
             .help("应用设置（⌘,）")
             .panelRegion("panel.settings")
         }
-        .frame(maxHeight: .infinity)
-        .background {
-            LinearGradient(colors: [Color.indigo.opacity(scheme == .dark ? 0.16 : 0.07), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-        .panelNavigationSurface()
-        .accessibilityElement(children: .contain)
         .panelRegion("panel.sidebar")
-    }
-
-    private func isSelected(_ id: String) -> Bool {
-        if id == "__store__" { return selectedPlugin == nil }
-        return selection == id
-    }
-
-    private func navigationItem(_ title: String, symbol: String, id: String, icon: PluginIcon? = nil, enabled: Bool = true) -> some View {
-        let active = isSelected(id)
-        return Button {
-            if id == "__store__" {
-                marketplace.search = ""
-                marketplace.selectedID = nil
-            }
-            selection = id
-        } label: {
-            HStack(spacing: 10) {
-                if let icon {
-                    PluginIconView(icon: icon, size: 22).opacity(enabled ? 1 : 0.4)
-                } else {
-                    Image(systemName: symbol)
-                        .foregroundStyle(Color.accentColor).frame(width: 22)
-                }
-                Text(title)
-            }
-                .font(.system(size: 13, weight: active ? .semibold : .medium))
-                .lineLimit(1)
-                .foregroundStyle(Color.primary.opacity(active ? 1 : 0.85))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .frame(height: 40)
-                .contentShape(Rectangle())
-                .background(
-                    active ? Color.accentColor.opacity(0.13) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 9)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(Color.primary.opacity(active ? 0.04 : 0), lineWidth: 1 / displayScale)
-                }
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .panelRegion("navigation.\(id)")
-    }
-
-    private var contentBackgroundOpacity: Double {
-        if reduceTransparency { return 1 }
-        return contrast == .increased ? 1 : 0.98
     }
 }

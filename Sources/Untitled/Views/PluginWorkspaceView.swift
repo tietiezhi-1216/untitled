@@ -131,6 +131,7 @@ struct PluginUILayoutView: View {
                             } label: {
                                 Label("返回", systemImage: "chevron.left")
                             }
+                            .panelGlassButton(capsule: true)
                             Spacer()
                         }.padding(.bottom, 12)
                         PluginPanelContent(panelID: panelID, context: context)
@@ -179,9 +180,11 @@ struct PluginUILayoutView: View {
                 ForEach(items(.headerLeading)) { PluginSlotItemView(item: $0, context: context) }
                 Spacer(minLength: 8)
                 if !headerActions.isEmpty {
-                    HStack(spacing: PanelLayout.headerActionSpacing) {
-                        ForEach(headerActions) {
-                            PluginSlotItemView(item: $0, context: context, headerAction: true)
+                    PanelGlassContainer(spacing: PanelLayout.headerActionSpacing) {
+                        HStack(spacing: PanelLayout.headerActionSpacing) {
+                            ForEach(headerActions) {
+                                PluginSlotItemView(item: $0, context: context, headerAction: true)
+                            }
                         }
                     }
                     .fixedSize(horizontal: true, vertical: false)

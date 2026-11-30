@@ -402,11 +402,9 @@ struct PluginTests {
             let host = NSHostingView(rootView: root)
             let window = NSWindow(
                 contentRect: NSRect(x: 100, y: 100, width: 1040, height: 720),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false
+                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
             )
             window.isReleasedWhenClosed = false
-            let originalWindowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
-                .compactMap { window.standardWindowButton($0) }
             window.contentView = host
             defer { window.close() }
 
@@ -418,7 +416,6 @@ struct PluginTests {
                     let frames = observation.frames
                     let bounds = try #require(frames["panel.root"])
                     let sidebar = try #require(frames["panel.sidebar"])
-                    let controls = try #require(frames["panel.windowControls"])
                     let navigation = try #require(frames["navigation.__store__"])
                     let header = try #require(frames["panel.header"])
                     let heading = try #require(frames["panel.heading"])
@@ -432,9 +429,7 @@ struct PluginTests {
                     let row = try #require(frames["command.\(command.id.uuidString)"])
                     #expect(abs(bounds.width - host.bounds.width) < 1)
                     #expect(abs(bounds.height - host.bounds.height) < 1)
-                    #expect(abs(sidebar.width - 224) < 1)
-                    #expect(controls.maxY <= navigation.minY)
-                    #expect(abs(controls.height - 60) < 1)
+                    #expect((199...261).contains(sidebar.width))
                     #expect(header.minX >= sidebar.maxX)
                     #expect(header.contains(heading))
                     #expect(heading.contains(title))
@@ -458,45 +453,8 @@ struct PluginTests {
                     }
                     #expect(header.maxY <= toolbar.minY + 1)
                     #expect(toolbar.maxY <= row.minY + 1)
-                    for region in [sidebar, controls, navigation, header, heading, title, icon, actions, more, info, settings, toolbar, row] {
+                    for region in [sidebar, navigation, header, heading, title, icon, actions, more, info, settings, toolbar, row] {
                         #expect(bounds.contains(region))
-                    }
-                    #expect(window.styleMask.contains(.fullSizeContentView))
-                    #expect(window.titleVisibility == .hidden)
-                    #expect(window.titlebarAppearsTransparent)
-                    #expect(window.titlebarSeparatorStyle == .none)
-                    #expect(window.toolbar == nil)
-                    #expect(!window.isOpaque)
-                    #expect(window.isMovableByWindowBackground)
-                    var expectedX: CGFloat = 18
-                    for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
-                        let button = try #require(window.standardWindowButton(kind))
-                        #expect(button === originalWindowButtons[index])
-                        #expect(button.window === window)
-                        let buttonFrame = host.convert(button.bounds, from: button)
-                        #expect(controls.contains(buttonFrame))
-                        #expect(abs(buttonFrame.minX - expectedX) < 1)
-                        #expect(abs(buttonFrame.minY - 18) < 1)
-                        #expect(!header.intersects(buttonFrame))
-                        #expect(!navigation.intersects(buttonFrame))
-                        expectedX = buttonFrame.maxX + 8
-                    }
-                    if let close = window.standardWindowButton(.closeButton),
-                       let container = close.superview?.superview,
-                       let frame = container.superview {
-                        #expect(container.frame.width <= sidebar.width)
-                        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                            let button = try #require(window.standardWindowButton(kind))
-                            let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-                            let hit = try #require(frame.hitTest(center))
-                            #expect(hit === button || hit.isDescendant(of: button))
-                        }
-                        let headerPoint = host.convert(NSPoint(x: host.bounds.maxX - 44, y: 48), to: nil)
-                        let headerHit = try #require(frame.hitTest(headerPoint))
-                        #expect(!headerHit.isDescendant(of: container))
-                    }
-                    if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-                        #expect(Self.hasDesktopBackdrop(host))
                     }
                 }
             }
@@ -509,14 +467,6 @@ struct PluginTests {
             window.displayIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
-    }
-
-    @MainActor private static func hasDesktopBackdrop(_ view: NSView) -> Bool {
-        if let effect = view as? NSVisualEffectView,
-           effect.blendingMode == .behindWindow, effect.material == .underWindowBackground {
-            return true
-        }
-        return view.subviews.contains { hasDesktopBackdrop($0) }
     }
 
     @MainActor private final class PanelBoundsObservation {
