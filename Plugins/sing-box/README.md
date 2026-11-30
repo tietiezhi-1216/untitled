@@ -1,6 +1,6 @@
 # 代理
 
-适用于 macOS 14+，需要 Untitled 0.15.3 或更新版本。节点管理需要带 Clash API 的 sing-box 内核（Homebrew 版本已包含）。面板参考 Hiddify 的配置列表与启停流程，不包含订阅、节点测速、菜单栏组件、开机自启或 TUN。
+适用于 macOS 14+，需要 Untitled 0.15.4 或更新版本。节点管理需要带 Clash API 的 sing-box 内核（Homebrew 版本已包含）。面板参考 Hiddify 的配置列表与启停流程，不包含订阅、节点测速、菜单栏组件、开机自启或 TUN。
 
 ## 使用
 
