@@ -61,14 +61,43 @@ struct SingBoxView: View {
             Toggle("替换 macOS 系统代理", isOn: Binding(get: { model.useSystemProxy }, set: { model.setUseSystemProxy($0) }))
                 .toggleStyle(.switch)
                 .disabled(model.phase != .off)
-            Text("仅代理遵循系统设置的应用。不使用 TUN；关闭代理时恢复此前的设置。")
+            Text("默认只提供本机代理。勾选后才替换 macOS 系统代理，关闭代理时恢复。不使用 TUN。")
                 .font(.caption).foregroundStyle(.secondary)
             if model.recoveryPending && model.phase == .off {
                 Button("恢复原系统代理", action: model.restoreInteractively)
             }
+            Divider()
+            lanSharing
         }
         .padding(14)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var lanSharing: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Toggle("局域网共享（仅本次）", isOn: Binding(get: { model.lanInterface != nil }, set: { model.setLANSharing($0) }))
+                .toggleStyle(.switch)
+                .disabled(model.phase != .off)
+            if let session = model.activeLAN {
+                SingBoxLANDetails(session: session).id(session.id)
+            } else if let interface = model.lanInterface, model.phase == .off {
+                if model.lanInterfaces.count > 1 {
+                    Picker("共享地址", selection: Binding(get: { model.lanInterface }, set: { model.selectLANInterface($0) })) {
+                        ForEach(model.lanInterfaces) { item in
+                            Text("\(item.address) · \(item.device)").tag(Optional(item))
+                        }
+                    }
+                } else {
+                    Text("共享地址：\(interface.address):\(SingBoxConfiguration.port)")
+                        .font(.system(.caption, design: .monospaced))
+                }
+                Text("启动代理后，同一 IPv4 子网的设备可凭用户名和密码连接。请只在可信网络使用。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("默认关。请在代理关闭时打开此开关，再启动代理；关闭代理会结束共享。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var configurations: some View {
@@ -233,6 +262,28 @@ struct SingBoxView: View {
     fileprivate struct Editor: Identifiable {
         let id = UUID()
         let profile: SingBoxProfile?
+    }
+}
+
+private struct SingBoxLANDetails: View {
+    let session: SingBoxLANSession
+    @ViewState private var showPassword = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("HTTP / SOCKS5 · \(session.interface.address):\(SingBoxConfiguration.port)")
+                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            Text("用户名：\(session.username)").font(.caption).textSelection(.enabled)
+            Button(showPassword ? "隐藏密码" : "显示密码") { showPassword.toggle() }
+                .controlSize(.small)
+            if showPassword {
+                Text(verbatim: session.password)
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .accessibilityLabel("局域网代理密码：\(session.password)")
+            }
+            Text("仅同一 IPv4 子网可用。局域网代理连接本身未加密，请只在可信网络使用。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

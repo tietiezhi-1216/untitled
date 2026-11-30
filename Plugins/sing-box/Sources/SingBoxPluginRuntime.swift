@@ -13,6 +13,10 @@ extension ActionKind {
     @Published private(set) var phase: Phase = .off
     @Published private(set) var recoveryPending = false
     @Published var message: String?
+    @Published private(set) var lanInterfaces: [SingBoxLANInterface] = []
+    @Published private(set) var lanInterface: SingBoxLANInterface?
+    @Published private(set) var activeLAN: SingBoxLANSession?
+    private var lanObserver: SingBoxLANObserver?
     enum NodeDelay { case milliseconds(Int), unavailable }
     @Published private(set) var nodeDelays: [String: NodeDelay] = [:]
     @Published private(set) var probingNode: String?
@@ -62,7 +66,7 @@ extension ActionKind {
         if phase == .running {
             let prepared = try library.configuration(for: id)
             try library.select(id)
-            launch(prepared, profile: id, replacing: true)
+            launch(prepared, profile: id, replacing: true, lan: activeLAN)
         } else {
             try library.select(id)
         }
@@ -72,6 +76,24 @@ extension ActionKind {
         guard phase == .off else { return }
         report { try library.setUseSystemProxy(use); objectWillChange.send() }
     }
+    func setLANSharing(_ enabled: Bool) {
+        guard phase == .off else { return }
+        if !enabled { clearLAN(); return }
+        report {
+            let interfaces = SingBoxLANInterface.current()
+            guard let first = interfaces.first else {
+                throw PluginError.invalid("没有可共享的私有 IPv4 网卡。请先连上可信的 Wi-Fi 或有线网络。")
+            }
+            lanInterfaces = interfaces
+            lanInterface = first
+        }
+    }
+
+    func selectLANInterface(_ interface: SingBoxLANInterface?) {
+        guard phase == .off, let interface, lanInterfaces.contains(interface) else { return }
+        lanInterface = interface
+    }
+
     func toggle() throws {
         switch phase {
         case .off:
@@ -82,15 +104,18 @@ extension ActionKind {
             guard SingBoxKernel.installedExecutable != nil else {
                 throw PluginError.invalid("没有找到 sing-box。请在终端执行 brew install sing-box，安装后重试。")
             }
-            launch(try library.configuration(for: selected), profile: selected, replacing: false)
+            let lan = try lanInterface.map { try SingBoxLANSession(interface: $0) }
+            launch(try library.configuration(for: selected), profile: selected, replacing: false, lan: lan)
         case .starting: try stop()
         case .running: stopInteractively()
         case .stopping: break
         }
     }
 
-    private func launch(_ configuration: Data, profile: UUID, replacing: Bool) {
+    private func launch(_ configuration: Data, profile: UUID, replacing: Bool, lan: SingBoxLANSession?) {
         resetNodes()
+        lanObserver = nil
+        activeLAN = nil
         let token = UUID()
         generation = token
         phase = .starting
@@ -108,18 +133,28 @@ extension ActionKind {
                 guard let executable = SingBoxKernel.installedExecutable, isAllowed() else {
                     throw PluginError.invalid("插件已停用或找不到 sing-box 内核。")
                 }
+                if let lan {
+                    try validateLAN(lan)
+                    lanObserver = try SingBoxLANObserver(device: lan.interface.device) { [weak self] in
+                        Task { @MainActor in self?.lanDidChange(token) }
+                    }
+                }
                 let plan = try SingBoxNodePlan(configuration: configuration, choices: library.nodeChoices(for: profile))
                 let endpoint = try plan.groups.isEmpty ? nil : SingBoxKernel.nodeEndpoint()
-                try await kernel.start(configuration: plan.encoded(for: endpoint), executable: executable, directory: preferencesDirectory)
+                try await kernel.start(configuration: plan.encoded(for: endpoint, lan: lan), executable: executable,
+                                       directory: preferencesDirectory, controller: endpoint, lan: lan?.interface)
                 try Task.checkCancellation()
                 guard isAllowed() else { throw PluginError.invalid("插件已停用。") }
+                if let lan { try validateLAN(lan) }
                 if useSystemProxy && !replacing { try proxy.apply(SingBoxConfiguration.port) }
+                activeLAN = lan
                 nodeAPI = endpoint.map(SingBoxNodeAPI.init)
                 nodeProfile = profile
                 recoveryPending = proxy.isPending()
                 phase = .running
             } catch {
                 guard generation == token else { return }
+                clearLAN()
                 var failure = error.localizedDescription
                 do { try restore() }
                 catch { failure += "\n原系统代理尚未恢复：\(error.localizedDescription)" }
@@ -131,6 +166,27 @@ extension ActionKind {
                 message = failure
             }
         }
+    }
+
+    private func validateLAN(_ session: SingBoxLANSession) throws {
+        guard SingBoxLANInterface.current().contains(session.interface) else {
+            throw PluginError.invalid("所选局域网地址已改变。请重新选择可信网络后开启共享。")
+        }
+    }
+
+    private func lanDidChange(_ token: UUID) {
+        guard generation == token, lanObserver != nil else { return }
+        let notice = "所选网卡的局域网设置发生变化。共享已取消，请检查网络后再开启代理。"
+        do { try stop(); message = notice }
+        catch { message = "\(notice)\n原系统代理尚未恢复：\(error.localizedDescription)" }
+    }
+
+    private func clearLAN() {
+        guard lanInterface != nil || activeLAN != nil || lanObserver != nil else { return }
+        lanObserver = nil
+        activeLAN = nil
+        lanInterface = nil
+        lanInterfaces = []
     }
 
     func nodeGroups(for profile: UUID) throws -> [SingBoxNodeGroup] {
@@ -205,6 +261,8 @@ extension ActionKind {
     func restoreInteractively() { stopInteractively() }
 
     private func stopInteractively() {
+        let hadLAN = activeLAN != nil
+        clearLAN()
         resetNodes()
         let token = UUID()
         generation = token
@@ -215,6 +273,8 @@ extension ActionKind {
             guard let self else { return }
             do { try restore() }
             catch {
+                // Never leave the shared listener open during a system authorization dialog.
+                if hadLAN { kernel.stop() }
                 // macOS may expire the admin right during a long-running connection.
                 await proxy.requestRecoveryAuthorization()
                 guard generation == token, !Task.isCancelled else { return }
@@ -231,6 +291,7 @@ extension ActionKind {
     }
 
     func stop() throws {
+        clearLAN()
         resetNodes()
         generation = UUID()
         let token = generation
@@ -268,6 +329,7 @@ extension ActionKind {
 
     private func coreExited() {
         guard phase == .running else { return } // Startup and intentional shutdown handle their own errors.
+        clearLAN()
         resetNodes()
         phase = .off
         message = "sing-box 意外退出。请检查所选配置后重试。"
