@@ -83,7 +83,11 @@ extension DictationFinalInserting {
     func cancel()
 }
 @MainActor protocol DictationEditor: DictationEditorReading {
+    var allowsLineBreaks: Bool { get }
     func insert(_ text: String, replacing snapshot: DictationEditorSnapshot) async throws
+}
+extension DictationEditor {
+    var allowsLineBreaks: Bool { false }
 }
 extension DictationEditorReading {
     func cancel() {}
@@ -136,13 +140,17 @@ extension DictationEditorReading {
     }
     func cancel() { cancelled = true; editor.cancel() }
 
+    nonisolated static func allowsLineBreaks(forRole role: String?) -> Bool {
+        role == kAXTextAreaRole as String
+    }
+
     func commitFinal(_ raw: String) async throws {
         try check()
         guard !finalClaimed else { throw DictationTargetError.unconfirmed }
         // Claim before any await, including when the editor never acknowledges the event.
         finalClaimed = true
         guard raw.utf16.count <= DoubaoASRLimits.textLength else { throw DictationTargetError.unconfirmed }
-        let text = Self.keyboardSafeText(raw)
+        let text = Self.keyboardSafeText(raw, preservingLineBreaks: editor.allowsLineBreaks)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DictationTargetError.unconfirmed }
         let current = try await editor.readableSnapshot()
         try check()
@@ -169,9 +177,27 @@ extension DictationEditorReading {
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
     }
-    static func keyboardSafeText(_ text: String) -> String {
+    static func keyboardSafeText(_ text: String, preservingLineBreaks: Bool = false) -> String {
         var result = String.UnicodeScalarView()
+        var pendingCarriageReturn = false
         for scalar in text.unicodeScalars {
+            if pendingCarriageReturn {
+                pendingCarriageReturn = false
+                if scalar == "\n" { continue }
+            }
+            if preservingLineBreaks {
+                switch scalar {
+                case "\r":
+                    result.append("\n")
+                    pendingCarriageReturn = true
+                    continue
+                case "\n", "\u{2028}", "\u{2029}":
+                    result.append("\n")
+                    continue
+                default:
+                    break
+                }
+            }
             switch scalar.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: result.append(" ")
             default: result.append(scalar)
@@ -235,9 +261,10 @@ private final class DictationDeliveryCancellation: Sendable {
     private let worker: DictationAXWorker
     private let cancellation: DictationDeliveryCancellation
     private let pid: pid_t
+    let allowsLineBreaks: Bool
     private var observers: [NSObjectProtocol] = []
-    private init(worker: DictationAXWorker, cancellation: DictationDeliveryCancellation, pid: pid_t) {
-        self.worker = worker; self.cancellation = cancellation; self.pid = pid
+    private init(worker: DictationAXWorker, cancellation: DictationDeliveryCancellation, pid: pid_t, allowsLineBreaks: Bool) {
+        self.worker = worker; self.cancellation = cancellation; self.pid = pid; self.allowsLineBreaks = allowsLineBreaks
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [cancellation] _ in
             MainActor.assumeIsolated {
@@ -264,8 +291,10 @@ private final class DictationDeliveryCancellation: Sendable {
         let cancellation = DictationDeliveryCancellation(foreground: front.processIdentifier)
         let state = try DictationAXState.capture(pid: front.processIdentifier, cancellation: cancellation)
         let snapshot = try state.snapshot()
+        let allowsLineBreaks = state.allowsLineBreaks
         let worker = DictationAXWorker(state: state)
-        let editor = AXDictationEditor(worker: worker, cancellation: cancellation, pid: front.processIdentifier)
+        let editor = AXDictationEditor(worker: worker, cancellation: cancellation, pid: front.processIdentifier,
+                                       allowsLineBreaks: allowsLineBreaks)
         try editor.refreshFocus()
         return (editor, snapshot)
     }
@@ -384,6 +413,7 @@ private final class DictationAXState {
     private let element: AXUIElement
     private let events: CGEventSource
     private let cancellation: DictationDeliveryCancellation
+    let allowsLineBreaks: Bool
 
     static func capture(pid: pid_t, cancellation: DictationDeliveryCancellation) throws -> sending DictationAXState {
         guard !IsSecureEventInputEnabled() else { throw DictationTargetError.secure }
@@ -392,15 +422,15 @@ private final class DictationAXState {
         guard let element = try focusedElement(in: application) else { throw DictationTargetError.focusNotExposed }
         AXUIElementSetMessagingTimeout(element, 0.2)
         try requireNonSecure(element)
-        try requireEditable(element)
+        let allowsLineBreaks = try requireEditable(element)
         guard let source = CGEventSource(stateID: .privateState) else { throw DictationTargetError.unavailable }
         return DictationAXState(pid: pid, application: application, element: element,
-                                events: source, cancellation: cancellation)
+                                events: source, cancellation: cancellation, allowsLineBreaks: allowsLineBreaks)
     }
     private init(pid: pid_t, application: AXUIElement, element: AXUIElement,
-                 events: CGEventSource, cancellation: DictationDeliveryCancellation) {
+                 events: CGEventSource, cancellation: DictationDeliveryCancellation, allowsLineBreaks: Bool) {
         self.pid = pid; self.application = application; self.element = element
-        self.events = events; self.cancellation = cancellation
+        self.events = events; self.cancellation = cancellation; self.allowsLineBreaks = allowsLineBreaks
     }
     func validateFocus() throws {
         try cancellation.check(foreground: pid)
@@ -440,7 +470,8 @@ private final class DictationAXState {
         let down = try DictationUnicodeInput.keyDown(text, source: events)
         guard let up = CGEvent(keyboardEventSource: events, virtualKey: 0, keyDown: false) else { throw DictationTargetError.unconfirmed }
         up.flags = []
-        try Self.requireEditable(element)
+        let currentlyAllowsLineBreaks = try Self.requireEditable(element)
+        guard !text.contains("\n") || currentlyAllowsLineBreaks else { throw DictationTargetError.changed }
         guard try snapshot().matches(expected) else { throw DictationTargetError.changed }
         try validateFocus()
         try Task.checkCancellation()
@@ -466,13 +497,15 @@ private final class DictationAXState {
         default: throw DictationTargetError.unavailable
         }
     }
-    private static func requireEditable(_ element: AXUIElement) throws {
+    @discardableResult
+    private static func requireEditable(_ element: AXUIElement) throws -> Bool {
         let role = attribute(element, kAXRoleAttribute) as? String
         // Selecting/copying a text range is possible even in read-only documents.
         guard [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(where: { $0 as String == role }),
               attribute(element, kAXEnabledAttribute) as? Bool != false,
               writable(element, kAXValueAttribute) || writable(element, kAXSelectedTextAttribute)
         else { throw DictationTargetError.unavailable }
+        return DictationTextTarget.allowsLineBreaks(forRole: role)
     }
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
