@@ -524,6 +524,46 @@ struct PluginTests {
         }
     }
 
+    @Test @MainActor func nativeToolbarOmitsSidebarToggleAndKeepsSidebarOpen() throws {
+        _ = NSApplication.shared
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PluginStore(directory: directory)
+        let controller = NSHostingController(rootView: ContentView().environmentObject(store))
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 1040, height: 720))
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        defer { window.close() }
+        Self.settleLayout(controller.view, window: window)
+
+        let toolbar = try #require(window.toolbar)
+        let itemSummary = toolbar.items.map { item in
+            let viewDesc = item.view.map { "\(type(of: $0)) frame=\($0.frame)" } ?? "nil"
+            return "\(item.itemIdentifier.rawValue) label='\(item.label)' tip='\(item.toolTip ?? "")' view=\(viewDesc)"
+        }
+        let toggleItems = toolbar.items.filter { $0.itemIdentifier == .toggleSidebar }
+        #expect(toggleItems.isEmpty, "Unexpected system toggleSidebar items: \(itemSummary)")
+
+        func collectButtons(in view: NSView) -> [NSButton] {
+            var result: [NSButton] = []
+            if let button = view as? NSButton { result.append(button) }
+            for sub in view.subviews { result.append(contentsOf: collectButtons(in: sub)) }
+            return result
+        }
+        let matchingItems = toolbar.items.filter { item in
+            if item.label == "显示或隐藏边栏" || item.toolTip == "显示或隐藏边栏" { return true }
+            if let view = item.view {
+                return collectButtons(in: view).contains {
+                    $0.accessibilityLabel() == "显示或隐藏边栏" || $0.toolTip == "显示或隐藏边栏"
+                }
+            }
+            return false
+        }
+        #expect(matchingItems.isEmpty, "Expected no sidebar toggle button, got \(matchingItems.count): \(itemSummary)")
+    }
+
     @Test @MainActor func reducedTransparencyUsesAnOpaqueSearchSurface() throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: Color.clear.frame(width: 110, height: 30)

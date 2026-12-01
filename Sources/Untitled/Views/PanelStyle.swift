@@ -44,6 +44,8 @@ package struct PanelGalleryScroll<Content: View>: View {
                         .accessibilityHidden(true)
                 }
         }
+        .scrollContentBackground(.hidden)
+        .panelHideTopScrollEdgeEffect()
         .contentMargins(.all, EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: edge), for: .scrollIndicators)
     }
 }
@@ -53,8 +55,11 @@ struct PanelGalleryScrollIndicator: NSViewRepresentable {
     func updateNSView(_ anchor: Anchor, context: Context) { anchor.installScroller() }
 
     final class Anchor: NSView {
+        private weak var configuredScrollView: NSScrollView?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            configuredScrollView = nil
             let notifications = NotificationCenter.default
             let name = NSScroller.preferredScrollerStyleDidChangeNotification
             notifications.removeObserver(self, name: name, object: nil)
@@ -64,11 +69,22 @@ struct PanelGalleryScrollIndicator: NSViewRepresentable {
         }
 
         @objc nonisolated private func scrollerPreferenceChanged() {
-            DispatchQueue.main.async { [weak self] in self?.installScroller() }
+            DispatchQueue.main.async { [weak self] in
+                self?.configuredScrollView = nil
+                self?.installScroller()
+            }
         }
 
         func installScroller() {
             guard window != nil, let scroll = enclosingScrollView else { return }
+            if scroll === configuredScrollView,
+               scroll.verticalScroller is PanelGalleryScroller,
+               scroll.scrollerStyle == .legacy,
+               !scroll.autohidesScrollers,
+               !scroll.drawsBackground {
+                return
+            }
+            if scroll.drawsBackground { scroll.drawsBackground = false }
             // Non-overlay scrollers do not fade. Scope this choice to the
             // gallery, without writing the system scroll-bar preference.
             if scroll.scrollerStyle != .legacy { scroll.scrollerStyle = .legacy }
@@ -78,6 +94,7 @@ struct PanelGalleryScrollIndicator: NSViewRepresentable {
                 scroller.controlSize = .regular
                 scroll.verticalScroller = scroller
             }
+            configuredScrollView = scroll
         }
     }
 }
@@ -141,18 +158,31 @@ struct PanelPluginSymbolIcon: View {
             .frame(width: size, height: size)
 
         Group {
-            #if compiler(>=6.2)
-            if !reduceTransparency, #available(macOS 26, *) {
+            if !reduceTransparency {
                 glyph
-                    .glassEffect(.regular.tint(tint.opacity(0.18)), in: .rect(cornerRadius: corner))
+                    .background(
+                        LinearGradient(
+                            colors: [tint.opacity(0.22), tint.opacity(0.11)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: corner, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.24), tint.opacity(0.16), Color.clear],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.75
+                            )
+                    }
             } else {
                 glyph
                     .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
             }
-            #else
-            glyph
-                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
-            #endif
         }
         .accessibilityHidden(true)
     }
@@ -388,6 +418,40 @@ extension View {
     }
 
     @ViewBuilder
+    func panelHideTopScrollEdgeEffect() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            self.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func panelHideWindowToolbarBackground() -> some View {
+        if #available(macOS 15, *) {
+            self.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        } else {
+            self.toolbarBackground(.hidden, for: .windowToolbar)
+        }
+    }
+
+    @ViewBuilder
+    func panelTranslucentWindowBackground(reduceTransparency: Bool) -> some View {
+        let style = reduceTransparency
+            ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor))
+            : AnyShapeStyle(.thinMaterial)
+        if #available(macOS 15, *) {
+            self.containerBackground(style, for: .window)
+        } else {
+            self.background(style)
+        }
+    }
+
+    @ViewBuilder
     package func panelWindowDragArea() -> some View {
         if #available(macOS 15, *) {
             self.gesture(WindowDragGesture())
@@ -411,6 +475,85 @@ extension View {
         #else
         self.accessibilityIdentifier(identifier)
         #endif
+    }
+}
+
+extension ToolbarContent {
+    @ToolbarContentBuilder
+    func panelUnifiedToolbarGroup() -> some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            self.sharedBackgroundVisibility(.visible)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+struct PanelSeamlessWindowChrome: NSViewRepresentable {
+    func makeNSView(context: Context) -> ChromeView { ChromeView() }
+    func updateNSView(_ view: ChromeView, context: Context) { view.configure() }
+
+    final class ChromeView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configure()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.configure()
+            }
+        }
+
+        func configure() {
+            guard let window else { return }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            if let toolbar = window.toolbar {
+                for index in toolbar.items.indices.reversed()
+                where toolbar.items[index].itemIdentifier == .toggleSidebar {
+                    toolbar.removeItem(at: index)
+                }
+            }
+            if let splitController = findSplitViewController(in: window),
+               let sidebarItem = splitController.splitViewItems.first(where: { $0.behavior == .sidebar })
+                   ?? splitController.splitViewItems.first {
+                if sidebarItem.canCollapse { sidebarItem.canCollapse = false }
+                if sidebarItem.isCollapsed { sidebarItem.isCollapsed = false }
+            }
+        }
+
+        private func findSplitViewController(in window: NSWindow) -> NSSplitViewController? {
+            if let rootController = window.contentViewController,
+               let split = findSplitViewController(in: rootController) {
+                return split
+            }
+            if let contentView = window.contentView {
+                return findSplitViewController(in: contentView)
+            }
+            return nil
+        }
+
+        private func findSplitViewController(in controller: NSViewController) -> NSSplitViewController? {
+            if let split = controller as? NSSplitViewController { return split }
+            for child in controller.children {
+                if let found = findSplitViewController(in: child) { return found }
+            }
+            return nil
+        }
+
+        private func findSplitViewController(in view: NSView) -> NSSplitViewController? {
+            if let splitView = view as? NSSplitView,
+               let splitController = splitView.delegate as? NSSplitViewController {
+                return splitController
+            }
+            for subview in view.subviews {
+                if let found = findSplitViewController(in: subview) { return found }
+            }
+            return nil
+        }
     }
 }
 
@@ -449,6 +592,7 @@ struct PanelSearchField: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Binding var text: String
     var compact = true
+    var inSidebar = false
 
     package var body: some View {
         HStack(spacing: 8) {
@@ -468,7 +612,40 @@ struct PanelSearchField: View {
         .padding(.horizontal, 12)
         .font(.system(size: compact ? 12 : 13))
         .frame(height: compact ? 30 : 36)
-        .modifier(PanelSearchSurface(reduceTransparency: reduceTransparency, compact: compact))
+        .modifier(PanelSearchSurface(reduceTransparency: reduceTransparency, compact: compact, inSidebar: inSidebar))
+    }
+}
+
+struct PanelSidebarCapsuleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    private struct Face<Label: View>: View {
+        let label: Label
+        let pressed: Bool
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        @ViewState private var hovered = false
+
+        var body: some View {
+            label
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background {
+                    if reduceTransparency {
+                        Capsule().fill(Color(nsColor: .controlBackgroundColor))
+                    } else {
+                        Capsule().fill(Color.primary.opacity(pressed ? 0.16 : (hovered ? 0.13 : 0.08)))
+                    }
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(reduceTransparency ? 0.2 : 0.10), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Capsule())
+                .onHover { hovered = $0 }
+        }
     }
 }
 
@@ -499,16 +676,29 @@ struct PanelGlassContainer<Content: View>: View {
 struct PanelSearchSurface: ViewModifier {
     let reduceTransparency: Bool
     let compact: Bool
+    var inSidebar = false
 
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if !reduceTransparency, #available(macOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: .capsule)
-        } else {
+        if reduceTransparency {
             content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
+        } else if inSidebar {
+            content
+                .background(Color.primary.opacity(0.08), in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            #if compiler(>=6.2)
+            if #available(macOS 26, *) {
+                content.glassEffect(.regular.interactive(), in: .capsule)
+            } else {
+                content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
+            }
+            #else
+            content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
+            #endif
         }
-        #else
-        content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
-        #endif
     }
 }

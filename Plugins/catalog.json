@@ -4,11 +4,11 @@
     {
       "id": "com.untitled.doubao-speech-input",
       "name": "语音输入",
-      "version": "1.2.18",
-      "summary": "快捷键听写，定稿插入或复制。",
+      "version": "1.3.0",
+      "summary": "可选豆包或微信听写，支持微信定稿润色。",
       "author": "tietiezhi-1216",
-      "downloadURL": "https://github.com/tietiezhi-1216/untitled/releases/download/plugin-doubao-speech-input-v1.2.18/doubao-speech-input-1.2.18.zip",
-      "sha256": "6d29833658637519591bc2e2e56223372c7c085f91d0bc8d6be0888e3837d119",
+      "downloadURL": "https://github.com/tietiezhi-1216/untitled/releases/download/plugin-doubao-speech-input-v1.3.0/doubao-speech-input-1.3.0.zip",
+      "sha256": "6c6a2a0968fd48a2ccfd09f53fae0c07aa147aa580f62b7e848b7ab06c185e0b",
       "icon": {
         "symbol": "waveform",
         "tint": "#D77A36"
