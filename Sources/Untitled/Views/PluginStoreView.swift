@@ -35,7 +35,9 @@ struct PluginStoreItem: Identifiable {
 
 struct PluginStoreView: View {
     @EnvironmentObject private var store: PluginStore
+    @Environment(\.openSettings) private var openSettings
     @ObservedObject var navigation: PluginMarketplaceNavigation
+    var usesWindowToolbar = false
     let selectPlugin: (String) -> Void
 
     private var allItems: [PluginStoreItem] {
@@ -70,12 +72,51 @@ struct PluginStoreView: View {
     var body: some View {
         Group {
             if let selectedID = navigation.selectedID, let item = allItems.first(where: { $0.id == selectedID }) {
-                PluginStoreDetailView(item: item, showsSettings: true,
+                PluginStoreDetailView(item: item, showsSettings: true, usesWindowToolbar: usesWindowToolbar,
                                       goBack: { navigation.selectedID = nil }, openPlugin: openPlugin)
-            } else { marketplace }
+            } else {
+                storeContent
+            }
         }
         .task { if store.catalog.isEmpty { await store.refreshCatalog() } }
         .onChange(of: navigation.search) { _, _ in navigation.selectedID = nil }
+    }
+
+    @ViewBuilder private var storeContent: some View {
+        if usesWindowToolbar {
+            marketplace
+                .navigationTitle(title)
+                .panelHideTopScrollEdgeEffect()
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Menu {
+                            filterMenuContent
+                        } label: {
+                            Label("筛选", systemImage: "line.3.horizontal.decrease")
+                        }
+                        .menuIndicator(.hidden)
+                        .help("筛选与排序")
+
+                        Button("刷新商店", systemImage: "arrow.clockwise") {
+                            Task { await store.refreshCatalog() }
+                        }
+                        .disabled(store.isRefreshing)
+                        .help("刷新商店")
+
+                        Button("从 ZIP 安装…", systemImage: "square.and.arrow.down", action: importPackage)
+                            .disabled(store.isInstalling)
+                            .help("从 ZIP 安装…")
+
+                        Button("应用设置", systemImage: "gearshape") {
+                            openSettings()
+                        }
+                        .help("应用设置（⌘,）")
+                    }
+                    .panelUnifiedToolbarGroup()
+                }
+        } else {
+            marketplace
+        }
     }
 
     private func openPlugin(_ id: String) {
@@ -83,71 +124,90 @@ struct PluginStoreView: View {
         selectPlugin(id)
     }
 
+    @ViewBuilder private var filterMenuContent: some View {
+        Picker("排序", selection: $navigation.sort) {
+            ForEach(PluginStoreSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        Toggle("仅显示未安装", isOn: $navigation.onlyUninstalled)
+        Divider()
+        Link("开发插件", destination: HostInfo.repository.appendingPathComponent("tree/main/Plugins"))
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            filterMenuContent
+        } label: {
+            Label("筛选", systemImage: "line.3.horizontal.decrease")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .menuStyle(.button)
+        .panelGlassButton(capsule: true)
+        .fixedSize()
+        .help("筛选与排序")
+        .panelRegion("store.filter")
+    }
+
+    private var refreshButton: some View {
+        Button {
+            Task { await store.refreshCatalog() }
+        } label: {
+            Image(systemName: "arrow.clockwise")
+        }
+        .panelGlassButton(circular: true)
+        .disabled(store.isRefreshing)
+        .help("刷新商店")
+        .accessibilityLabel("刷新商店")
+    }
+
+    private var importButton: some View {
+        Button(action: importPackage) {
+            Image(systemName: "square.and.arrow.down")
+        }
+        .panelGlassButton(circular: true)
+        .disabled(store.isInstalling)
+        .help("从 ZIP 安装…")
+        .accessibilityLabel("从 ZIP 安装插件")
+    }
+
+    private var settingsLink: some View {
+        SettingsLink {
+            Image(systemName: "gearshape")
+        }
+        .panelGlassButton(circular: true)
+        .help("应用设置（⌘,）")
+        .accessibilityLabel("应用设置")
+        .panelRegion("panel.settings")
+    }
+
     private var marketplace: some View {
         let visible = items
         let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 16) {
-                Text(title)
-                    .font(.system(size: 26, weight: .bold))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .panelWindowDragArea()
-                    .panelRegion("panel.title")
-                PanelGlassContainer(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Menu {
-                            Picker("排序", selection: $navigation.sort) {
-                                ForEach(PluginStoreSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                            }
-                            Toggle("仅显示未安装", isOn: $navigation.onlyUninstalled)
-                            Divider()
-                            Link("开发插件", destination: HostInfo.repository.appendingPathComponent("tree/main/Plugins"))
-                        } label: {
-                            Label("筛选", systemImage: "line.3.horizontal.decrease")
-                                .font(.system(size: 13, weight: .medium))
+            if !usesWindowToolbar {
+                HStack(alignment: .center, spacing: 16) {
+                    Text(title)
+                        .font(.system(size: 26, weight: .bold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .panelWindowDragArea()
+                        .panelRegion("panel.title")
+                    PanelGlassContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            filterMenu
+                            refreshButton
+                            importButton
+                            settingsLink
                         }
-                        .menuStyle(.button)
-                        .panelGlassButton(capsule: true)
-                        .fixedSize()
-                        .help("筛选与排序")
-                        .panelRegion("store.filter")
-
-                        Button {
-                            Task { await store.refreshCatalog() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .panelGlassButton(circular: true)
-                        .disabled(store.isRefreshing)
-                        .help("刷新商店")
-                        .accessibilityLabel("刷新商店")
-
-                        Button(action: importPackage) {
-                            Image(systemName: "square.and.arrow.down")
-                        }
-                        .panelGlassButton(circular: true)
-                        .disabled(store.isInstalling)
-                        .help("从 ZIP 安装…")
-                        .accessibilityLabel("从 ZIP 安装插件")
-
-                        SettingsLink {
-                            Image(systemName: "gearshape")
-                        }
-                        .panelGlassButton(circular: true)
-                        .help("应用设置（⌘,）")
-                        .accessibilityLabel("应用设置")
-                        .panelRegion("panel.settings")
                     }
                 }
-            }
-            .padding(.horizontal, PanelLayout.contentInset)
-            .padding(.top, 20)
-            .padding(.bottom, 16)
-            .panelRegion("panel.header")
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, 20)
+                .padding(.bottom, 16)
+                .panelRegion("panel.header")
 
-            Divider().opacity(0.55).padding(.bottom, 12)
+                Divider().opacity(0.55).padding(.bottom, 12)
+            }
 
             if let error = store.catalogError {
                 HStack(spacing: 12) {
@@ -159,6 +219,7 @@ struct PluginStoreView: View {
                         .panelGlassButton(capsule: true)
                 }
                 .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, usesWindowToolbar ? 12 : 0)
                 .padding(.bottom, 12)
             }
 
@@ -169,6 +230,7 @@ struct PluginStoreView: View {
                         PluginStoreCard(item: item, openPlugin: openPlugin) { navigation.selectedID = item.id }
                     }
                 }
+                .padding(.top, usesWindowToolbar ? 12 : 0)
                 .padding(.bottom, 20)
             }
             .panelRegion("store.gallery")

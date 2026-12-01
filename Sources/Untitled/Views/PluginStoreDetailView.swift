@@ -3,6 +3,8 @@ import UntitledPluginSDK
 
 struct PluginStoreDetailView: View {
     @EnvironmentObject private var store: PluginStore
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openURL) private var openURL
     @ViewState private var tab = "说明"
     @ViewState private var readme: String?
     @ViewState private var isLoading = false
@@ -10,6 +12,7 @@ struct PluginStoreDetailView: View {
     @ViewState private var confirmUninstall = false
     let item: PluginStoreItem
     var showsSettings = false
+    var usesWindowToolbar = false
     let goBack: () -> Void
     let openPlugin: (String) -> Void
 
@@ -20,40 +23,97 @@ struct PluginStoreDetailView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            PanelGlassContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    Button(action: goBack) { Label("返回", systemImage: "chevron.left") }
-                        .panelGlassButton(capsule: true)
-                    Spacer()
-                    if showsSettings {
-                        SettingsLink { Image(systemName: "gearshape") }
-                            .panelGlassButton(circular: true)
-                            .accessibilityLabel("应用设置")
-                    }
-                    Link(destination: item.presentation.repository) {
-                        Label("源码", systemImage: "arrow.up.right")
-                    }
-                    .panelGlassButton(capsule: true)
-                    if installed != nil {
-                        Menu {
-                            Button("卸载插件…", role: .destructive) { confirmUninstall = true }
-                        } label: {
-                            Image(systemName: "ellipsis")
+        Group {
+            if usesWindowToolbar {
+                detailContent
+                    .navigationTitle("")
+                    .panelHideTopScrollEdgeEffect()
+                    .toolbar {
+                        ToolbarItem(placement: .navigation) {
+                            Button(action: goBack) {
+                                Label("返回", systemImage: "chevron.left")
+                            }
+                            .help("返回插件商店")
                         }
-                        .menuStyle(.button)
-                        .menuIndicator(.hidden)
-                        .panelGlassButton(circular: true)
-                        .fixedSize()
-                        .help("插件管理")
-                        .accessibilityLabel("插件管理")
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            if showsSettings {
+                                Button("应用设置", systemImage: "gearshape") {
+                                    openSettings()
+                                }
+                                .help("应用设置（⌘,）")
+                            }
+                            Button("源码", systemImage: "arrow.up.right") {
+                                openURL(item.presentation.repository)
+                            }
+                            .help("前往源码仓库")
+                            if installed != nil {
+                                Menu {
+                                    Button("卸载插件…", role: .destructive) { confirmUninstall = true }
+                                } label: {
+                                    Label("插件管理", systemImage: "ellipsis")
+                                }
+                                .menuIndicator(.hidden)
+                                .help("插件管理")
+                            }
+                        }
+                        .panelUnifiedToolbarGroup()
+                    }
+            } else {
+                detailContent
+            }
+        }
+    }
+
+    private var backButton: some View {
+        Button(action: goBack) { Label("返回", systemImage: "chevron.left") }
+            .panelGlassButton(capsule: true)
+    }
+
+    private var settingsButton: some View {
+        SettingsLink { Image(systemName: "gearshape") }
+            .panelGlassButton(circular: true)
+            .help("应用设置（⌘,）")
+            .accessibilityLabel("应用设置")
+    }
+
+    private var sourceLink: some View {
+        Link(destination: item.presentation.repository) {
+            Label("源码", systemImage: "arrow.up.right")
+        }
+        .panelGlassButton(capsule: true)
+    }
+
+    private var managementMenu: some View {
+        Menu {
+            Button("卸载插件…", role: .destructive) { confirmUninstall = true }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .panelGlassButton(circular: true)
+        .fixedSize()
+        .help("插件管理")
+        .accessibilityLabel("插件管理")
+    }
+
+    private var detailContent: some View {
+        VStack(spacing: 0) {
+            if !usesWindowToolbar {
+                PanelGlassContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        backButton
+                        Spacer()
+                        if showsSettings { settingsButton }
+                        sourceLink
+                        if installed != nil { managementMenu }
                     }
                 }
+                .font(.callout)
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
             }
-            .font(.callout)
-            .padding(.horizontal, PanelLayout.contentInset)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -146,10 +206,12 @@ struct PluginStoreDetailView: View {
                     .panelRegion("store.detail.documentation")
                 }
                 .padding(.horizontal, PanelLayout.contentInset)
-                .padding(.top, 8)
+                .padding(.top, usesWindowToolbar ? 16 : 8)
                 .padding(.bottom, 32)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollContentBackground(.hidden)
+            .panelHideTopScrollEdgeEffect()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: item.id + item.version) { await loadDocumentation() }
