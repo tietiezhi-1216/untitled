@@ -1197,7 +1197,7 @@ import UntitledPluginSDK
         #expect(captures == 1 && c.bubblePreview.isEmpty && c.resultText == session.finalText && session.finished == 1)
         if [.noFieldToField, .fieldToTwin, .movedBeforeFinal, .editedBeforeFinal, .lostACK].contains(outcome) {
             let view = try #require(chosen), range = try #require(range), before = try #require(before)
-            let safe = DictationTextTarget.keyboardSafeText(session.finalText)
+            let safe = DictationTextTarget.keyboardSafeText(session.finalText, preservingLineBreaks: true)
             #expect(view.string == (before as NSString).replacingCharacters(in: range, with: safe))
             #expect(view.selectedRange() == NSRange(location: range.location + safe.utf16.count, length: 0))
             let untouched = view === field.twin ? field.field : field.twin
@@ -1223,6 +1223,7 @@ import UntitledPluginSDK
 
     @MainActor private final class FixtureEditor: DictationEditor {
         let field = NSTextView(), twin = NSTextView()
+        let allowsLineBreaks = true
         var active: NSTextView?, bound: NSTextView?
         var insertions: [String] = [], loseACK = false
         init() {

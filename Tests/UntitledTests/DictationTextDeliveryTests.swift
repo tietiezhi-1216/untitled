@@ -213,8 +213,67 @@ import UntitledPluginSDK
         #expect(driver.insertions.allSatisfy { text in !text.unicodeScalars.contains { $0.properties.generalCategory == .control } })
     }
 
+    @Test func multilineTextAreaPreservesNormalizedLineBreaksWithoutOtherControls() async throws {
+        #expect(DictationTextTarget.allowsLineBreaks(forRole: kAXTextAreaRole as String))
+        #expect(!DictationTextTarget.allowsLineBreaks(forRole: kAXTextFieldRole as String))
+        #expect(!DictationTextTarget.allowsLineBreaks(forRole: kAXComboBoxRole as String))
+        #expect(!DictationTextTarget.allowsLineBreaks(forRole: nil))
+        #expect(!DictationTextTarget.allowsLineBreaks(forRole: kAXStaticTextRole as String))
+
+        let selection = NSRange(location: 1, length: 2)
+        let driver = Editor(value: "前选中后", selection: selection, allowsLineBreaks: true)
+        let target = try await DictationTextTarget(editor: driver)
+        let expected = "第一段。\n\n第二段。\n第三行\n第四行\n第五行\n第六行 不要导航 "
+        try await target.commitFinal("第一段。\n\n第二段。\r\n第三行\r第四行\u{2028}第五行\u{2029}第六行\t不要导航\u{1b}")
+        #expect(driver.current.value == "前" + expected + "后")
+        #expect(driver.current.selection == NSRange(location: 1 + expected.utf16.count, length: 0))
+        #expect(driver.insertions == [expected])
+        #expect(driver.insertions.allSatisfy { text in
+            !text.unicodeScalars.contains { $0 != "\n" && $0.properties.generalCategory == .control }
+        })
+
+        for empty in ["", "  ", "\n", "\n\n", "\u{1b}\t\r\n"] {
+            let emptyDriver = Editor(value: "前旧后", selection: NSRange(location: 1, length: 1), allowsLineBreaks: true)
+            let emptyTarget = try await DictationTextTarget(editor: emptyDriver)
+            await #expect(throws: DictationTargetError.self) { try await emptyTarget.commitFinal(empty) }
+            #expect(emptyDriver.current.value == "前旧后" && emptyDriver.insertions.isEmpty)
+        }
+
+        let source = try #require(CGEventSource(stateID: .privateState))
+        let paragraphText = "第一段。\n\n第二段。"
+        let event = try DictationUnicodeInput.keyDown(paragraphText, source: source)
+        #expect(event.getIntegerValueField(.keyboardEventKeycode) == 0)
+        let appKitEvent = try #require(NSEvent(cgEvent: event))
+        #expect(appKitEvent.characters?.utf16.elementsEqual(paragraphText.utf16) == true)
+
+        final class Delegate: NSObject, NSTextViewDelegate {
+            var commands: [Selector] = []
+            func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+                commands.append(commandSelector)
+                return false
+            }
+        }
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 160))
+        let delegate = Delegate()
+        view.isRichText = false
+        view.delegate = delegate
+        view.string = "前选中后"
+        view.setSelectedRange(NSRange(location: 1, length: 2))
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 300, height: 160),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        window.makeFirstResponder(view)
+        view.keyDown(with: appKitEvent)
+        #expect(view.string == "前第一段。\n\n第二段。后")
+        #expect(view.selectedRange() == NSRange(location: 1 + paragraphText.utf16.count, length: 0))
+        #expect(delegate.commands.isEmpty)
+    }
+
     private final class Editor: DictationEditor {
         var current: DictationEditorSnapshot
+        var allowsLineBreaks: Bool
         var delay: Duration = .zero
         var ignoreKeyboard = false
         var focused = true
@@ -225,7 +284,10 @@ import UntitledPluginSDK
         private var suspended: (DictationEditorSnapshot, CheckedContinuation<DictationEditorSnapshot, Never>)?
         private(set) var insertions: [String] = []
         private var pending: (DictationEditorSnapshot, ContinuousClock.Instant)?
-        init(value: String, selection: NSRange) { current = .init(value: value, selection: selection) }
+        init(value: String, selection: NSRange, allowsLineBreaks: Bool = false) {
+            current = .init(value: value, selection: selection)
+            self.allowsLineBreaks = allowsLineBreaks
+        }
         func validateFocus() throws { if !focused { throw DictationTargetError.changed } }
         func snapshot() async throws -> DictationEditorSnapshot {
             if unavailableSnapshots > 0 { unavailableSnapshots -= 1; throw DictationTargetError.unavailable }
