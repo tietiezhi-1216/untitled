@@ -49,6 +49,36 @@ import UntitledPluginSDK
         }
     }
 
+    @Test func compatibilityPasteAllowsMultilineInRegularAppsButBlocksTerminalsAndControlChars() throws {
+        let board = NSPasteboard(name: .init("dictation-multiline-paste-test-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        try DictationClipboard.write("original", to: board)
+
+        var posted = 0
+        let multiline = "第一段。\n\n第二段。"
+        let regular = try DictationPasteFallback.dispatch(multiline, allowLineBreaks: true, validate: { true },
+                                                           write: { try DictationClipboard.putFinal($0, on: board) },
+                                                           revision: { board.changeCount }, post: {
+            #expect(board.string(forType: .string) == multiline)
+            posted += 1
+        })
+        #expect(regular == .sent && posted == 1)
+
+        try DictationClipboard.write("before-esc", to: board)
+        let escPayload = "第一段。\u{1B}[31m"
+        let blocked = try DictationPasteFallback.dispatch(escPayload, allowLineBreaks: true, validate: { true },
+                                                           write: { try DictationClipboard.putFinal($0, on: board) },
+                                                           revision: { board.changeCount }, post: { posted += 1 })
+        #expect(blocked == .notAttempted && posted == 1 && board.string(forType: .string) == "before-esc")
+
+        for terminal in ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"] {
+            #expect(!DictationPasteFallback.allowsLineBreaks(forBundleIdentifier: terminal))
+        }
+        for app in ["com.tencent.xinWeChat", "com.google.Chrome", "com.apple.Notes", nil] {
+            #expect(DictationPasteFallback.allowsLineBreaks(forBundleIdentifier: app))
+        }
+    }
+
     @Test func validatingDoesNotChangeTheOriginalUTF16SelectionOrEmitInput() async throws {
         let value = "前😀选中👨‍👩‍👧‍👦后", selection = (value as NSString).range(of: "选中👨‍👩‍👧‍👦")
         let driver = Editor(value: value, selection: selection)

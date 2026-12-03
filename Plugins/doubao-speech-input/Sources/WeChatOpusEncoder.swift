@@ -4,12 +4,12 @@ import UntitledPluginSDK
 
 /// Native macOS AudioToolbox Opus encoder wrapping 20 ms 16 kHz mono frames in WeType's
 /// `#!OPUS_RAW_V1` length-prefixed framing without external libraries or subprocesses.
-@MainActor final class WeChatOpusEncoder {
-    nonisolated static let streamHeader = Data("#!OPUS_RAW_V1".utf8) + Data([0x02, 0x01, 0x00])
-    nonisolated static let sampleRate: Float64 = 16_000
-    nonisolated static let frameSamples = 320
-    nonisolated static let frameBytes = frameSamples * 2
-    nonisolated static let bitrate: UInt32 = 64_000
+final class WeChatOpusEncoder {
+    static let streamHeader = Data("#!OPUS_RAW_V1".utf8) + Data([0x02, 0x01, 0x00])
+    static let sampleRate: Float64 = 16_000
+    static let frameSamples = 320
+    static let frameBytes = frameSamples * 2
+    static let bitrate: UInt32 = 64_000
     private static let maxOpusPacketBytes = 1500
 
     private final class ConversionInputState {
@@ -27,7 +27,7 @@ import UntitledPluginSDK
     private var pendingPCM = Data()
     private var closed = false
 
-    isolated deinit {
+    deinit {
         close()
     }
 
