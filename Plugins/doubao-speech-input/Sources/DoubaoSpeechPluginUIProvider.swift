@@ -195,7 +195,7 @@ private struct DoubaoDictationPreferencesView: View {
                     }
                 }
                 if controller.preferences.provider == .wechat {
-                    Text("微信支持停录后润色。听写时需运行本机 FreeASR（端口 8765）。")
+                    Text("微信支持停录后润色与分段，由插件内置直连，无需额外本地服务。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("单次最长", selection: Binding(get: { controller.preferences.maximumSeconds }, set: { value in

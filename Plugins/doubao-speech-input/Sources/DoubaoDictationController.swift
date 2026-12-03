@@ -146,6 +146,9 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
             try FileManager.default.createDirectory(at: preferencesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(value).write(to: preferencesURL, options: .atomic)
         }
+        if preferences.provider == .wechat && value.provider != .wechat {
+            WeChatASRSessionCache.shared.clear()
+        }
         preferences = value
     }
 

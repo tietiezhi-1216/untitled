@@ -2,11 +2,11 @@
   "schemaVersion": 2,
   "id": "com.untitled.doubao-speech-input",
   "name": "语音输入",
-  "version": "1.3.0",
-  "summary": "可选豆包或微信听写，支持微信定稿润色。",
+  "version": "1.4.0",
+  "summary": "可选豆包或微信听写，均由插件原生直连，支持微信定稿润色与分段。",
   "author": "tietiezhi-1216",
   "repository": "https://github.com/tietiezhi-1216/untitled",
-  "minimumHostVersion": "0.16.0",
+  "minimumHostVersion": "0.17.0",
   "styles": {
     "doubao.hud": {
       "version": 1,
