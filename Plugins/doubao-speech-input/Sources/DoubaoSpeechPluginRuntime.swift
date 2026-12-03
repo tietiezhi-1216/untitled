@@ -92,11 +92,16 @@ extension ActionKind {
     }
     package func didReplace(_ previous: InstalledPlugin, with plugin: InstalledPlugin, in host: PluginStore) {
         controllers[plugin.id]?.cancel(message: "本次听写因插件更新而中断。")
+        WeChatASRSessionCache.shared.clear()
     }
     package func didSetEnabled(_ plugin: InstalledPlugin, in host: PluginStore) {
-        if !plugin.isEnabled { controllers[plugin.id]?.cancel(message: "插件已停用。") }
+        if !plugin.isEnabled {
+            controllers[plugin.id]?.cancel(message: "插件已停用。")
+            WeChatASRSessionCache.shared.clear()
+        }
     }
     package func willUninstall(_ plugin: InstalledPlugin, in host: PluginStore) throws {
+        WeChatASRSessionCache.shared.clear()
         if let controller = controllers.removeValue(forKey: plugin.id) {
             controller.cancel(message: "插件已卸载。")
             controller.history.invalidateForUninstall()
@@ -108,6 +113,7 @@ extension ActionKind {
     }
     package func prepareForQuit() async -> Bool {
         controllers.values.forEach { $0.cancel(message: "应用正在退出，听写已停止。") }
+        WeChatASRSessionCache.shared.clear()
         for history in controllers.values.map(\.history) { await history.finishPendingIO() }
         return true
     }
