@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "com.untitled.doubao-speech-input",
   "name": "语音输入",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "summary": "可选豆包或微信听写，均由插件原生直连，支持微信定稿润色与分段。",
   "author": "tietiezhi-1216",
   "repository": "https://github.com/tietiezhi-1216/untitled",

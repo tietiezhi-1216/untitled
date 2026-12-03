@@ -207,7 +207,7 @@ private struct DoubaoDictationPreferencesView: View {
                 Toggle("兼容粘贴（⌘V）", isOn: Binding(get: { controller.preferences.compatibilityPaste }, set: { value in
                     var settings = controller.preferences; settings.compatibilityPaste = value; save(settings)
                 }))
-                Text("用于没有公开焦点的应用。请先点好输入框，结束听写后不要切换窗口。Untitled 会复制定稿并尝试粘贴一次，无法确认是否贴入。")
+                Text("用于浏览器、微信、Electron 等未完整公开焦点或选区的应用。支持多行分段（终端内含换行时自动退回复制）；请先点好输入框，结束听写后不要切换窗口。")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(controller.isBusy)
             DictationHistorySettings(history: controller.history, clearCurrent: controller.clearResult)

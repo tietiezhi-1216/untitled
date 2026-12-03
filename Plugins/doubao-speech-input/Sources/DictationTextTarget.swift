@@ -290,7 +290,9 @@ private final class DictationDeliveryCancellation: Sendable {
               front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { throw DictationTargetError.unavailable }
         let cancellation = DictationDeliveryCancellation(foreground: front.processIdentifier)
         let state = try DictationAXState.capture(pid: front.processIdentifier, cancellation: cancellation)
-        let snapshot = try state.snapshot()
+        let snapshot: DictationEditorSnapshot
+        do { snapshot = try state.snapshot() }
+        catch DictationTargetError.unavailable { throw DictationTargetError.focusNotExposed }
         let allowsLineBreaks = state.allowsLineBreaks
         let worker = DictationAXWorker(state: state)
         let editor = AXDictationEditor(worker: worker, cancellation: cancellation, pid: front.processIdentifier,
@@ -327,43 +329,65 @@ private final class DictationDeliveryCancellation: Sendable {
     func deliver(_ text: String) throws -> DictationPasteFallback.Result
 }
 
-/// Opt-in fallback for apps that expose a window but no focused element. Never
-/// follows a failed or unconfirmed write, and never activates an app or sends Return.
+/// Opt-in fallback for apps that do not expose a readable AX value/selection snapshot. Never
+/// follows a failed or unconfirmed write, never pastes into secure/read-only/terminal-multiline
+/// targets, and never activates an app or sends Return.
 @MainActor enum DictationPasteFallback {
     enum Result: Equatable { case notAttempted, copied, clipboardChanged, sent }
 
-    private static func foregroundPID() -> pid_t? {
+    nonisolated private static let terminalBundleIdentifiers: Set<String> = [
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.warp-stable",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "com.github.wez.wezterm",
+        "co.zeit.hyper",
+        "org.tabby"
+    ]
+
+    nonisolated static func allowsLineBreaks(forBundleIdentifier bundleID: String?) -> Bool {
+        guard let bundleID else { return true }
+        return !terminalBundleIdentifiers.contains(bundleID.lowercased())
+    }
+
+    private static func foregroundApplication() -> NSRunningApplication? {
         guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated,
               app.processIdentifier > 0, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
-        return app.processIdentifier
+        return app
     }
 
     /// Anchor only the window at the explicit stop gesture. No field, text or
     /// clipboard is read until the service final has established the delivery route.
     static func capture() -> (any DictationFallbackPasting)? {
-        guard let pid = foregroundPID(), !IsSecureEventInputEnabled() else { return nil }
+        guard let front = foregroundApplication(), !IsSecureEventInputEnabled() else { return nil }
+        let pid = front.processIdentifier
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
-        guard let window = focusedWindow(in: app), foregroundPID() == pid else { return nil }
-        return Destination(pid: pid, app: app, window: window)
+        guard let window = focusedWindow(in: app), foregroundApplication()?.processIdentifier == pid else { return nil }
+        return Destination(pid: pid, bundleIdentifier: front.bundleIdentifier, app: app, window: window)
     }
 
     private struct Destination: DictationFallbackPasting {
         let pid: pid_t
+        let bundleIdentifier: String?
         let app: AXUIElement
         let window: AXUIElement
 
         func deliver(_ text: String) throws -> Result {
-            guard foregroundPID() == pid, !IsSecureEventInputEnabled(), CGPreflightPostEventAccess(),
-                  let events = makeEvents() else { return .notAttempted }
+            guard foregroundApplication()?.processIdentifier == pid, !IsSecureEventInputEnabled(),
+                  CGPreflightPostEventAccess(), let events = makeEvents() else { return .notAttempted }
+            let allowLineBreaks = DictationPasteFallback.allowsLineBreaks(forBundleIdentifier: bundleIdentifier)
+            let normalizedText = allowLineBreaks
+                ? text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                : text
             let board = NSPasteboard.general
-            return try dispatch(text, validate: {
-                guard foregroundPID() == pid, !IsSecureEventInputEnabled(),
-                      let current = focusedWindow(in: app), CFEqual(window, current) else { return false }
-                // Abort if a focused element appears, or AX returns a communication error.
-                do { guard try DictationAXState.focusedElement(in: app) == nil else { return false } }
-                catch { return false }
-                return foregroundPID() == pid && !IsSecureEventInputEnabled()
+            return try dispatch(normalizedText, allowLineBreaks: allowLineBreaks, validate: {
+                guard foregroundApplication()?.processIdentifier == pid, !IsSecureEventInputEnabled(),
+                      let current = focusedWindow(in: app), CFEqual(window, current),
+                      DictationAXState.isPasteFallbackEligible(in: app) else { return false }
+                return foregroundApplication()?.processIdentifier == pid && !IsSecureEventInputEnabled()
             }, write: { try DictationClipboard.putFinal($0, on: board) }, revision: { board.changeCount }, post: {
                 events.down.postToPid(pid); events.up.postToPid(pid)
             })
@@ -378,10 +402,12 @@ private final class DictationDeliveryCancellation: Sendable {
         return (down, up)
     }
 
-    static func dispatch(_ text: String, validate: () -> Bool, write: (String) throws -> Int,
-                         revision: () -> Int, post: () -> Void) throws -> Result {
-        // Don't send line breaks or other controls to an uninspectable target (e.g. a shell).
-        guard !text.isEmpty, sameText(text, DictationTextTarget.keyboardSafeText(text)), validate() else { return .notAttempted }
+    static func dispatch(_ text: String, allowLineBreaks: Bool = false, validate: () -> Bool,
+                         write: (String) throws -> Int, revision: () -> Int, post: () -> Void) throws -> Result {
+        // Keep terminals safe against multi-line paste execution and always strip control characters.
+        guard !text.isEmpty,
+              sameText(text, DictationTextTarget.keyboardSafeText(text, preservingLineBreaks: allowLineBreaks)),
+              validate() else { return .notAttempted }
         let claim = try write(text)
         let stillValid = validate()
         guard revision() == claim else { return .clipboardChanged }
@@ -415,6 +441,29 @@ private final class DictationAXState {
     private let cancellation: DictationDeliveryCancellation
     let allowsLineBreaks: Bool
 
+    private static func isOpaqueContainerRole(_ role: String?) -> Bool {
+        guard let role else { return false }
+        return role == "AXWebArea" || role == (kAXGroupRole as String) || role == (kAXScrollAreaRole as String)
+    }
+
+    static func isPasteFallbackEligible(in application: AXUIElement) -> Bool {
+        do {
+            guard let element = try focusedElement(in: application) else { return true }
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            try requireNonSecure(element)
+            guard attribute(element, kAXEnabledAttribute) as? Bool != false else { return false }
+            let role = attribute(element, kAXRoleAttribute) as? String
+            if isOpaqueContainerRole(role) { return true }
+            guard [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(where: { $0 as String == role }),
+                  writable(element, kAXValueAttribute) || writable(element, kAXSelectedTextAttribute) else {
+                return false
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     static func capture(pid: pid_t, cancellation: DictationDeliveryCancellation) throws -> sending DictationAXState {
         guard !IsSecureEventInputEnabled() else { throw DictationTargetError.secure }
         let application = AXUIElementCreateApplication(pid)
@@ -422,6 +471,10 @@ private final class DictationAXState {
         guard let element = try focusedElement(in: application) else { throw DictationTargetError.focusNotExposed }
         AXUIElementSetMessagingTimeout(element, 0.2)
         try requireNonSecure(element)
+        if attribute(element, kAXEnabledAttribute) as? Bool != false,
+           isOpaqueContainerRole(attribute(element, kAXRoleAttribute) as? String) {
+            throw DictationTargetError.focusNotExposed
+        }
         let allowsLineBreaks = try requireEditable(element)
         guard let source = CGEventSource(stateID: .privateState) else { throw DictationTargetError.unavailable }
         return DictationAXState(pid: pid, application: application, element: element,

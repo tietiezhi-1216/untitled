@@ -222,7 +222,7 @@ struct WeChatASRTests {
         #expect(throws: PluginError.self) { _ = try emptyState.finalText(afterFinish: false, hadAudio: false) }
     }
 
-    @Test @MainActor func opusEncoderProducesOpusRawV1Frames() throws {
+    @Test func opusEncoderProducesOpusRawV1Frames() throws {
         let encoder = try WeChatOpusEncoder()
         defer { encoder.close() }
 
@@ -277,37 +277,45 @@ struct WeChatASRTests {
     @MainActor func nativeWeChatStreamsAndReturnsPolishedText() async throws {
         WeChatASRSessionCache.shared.clear()
         let path = try #require(ProcessInfo.processInfo.environment["UNTITLED_WECHAT_TEST_PCM"])
-        let fixture = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
-        defer { try? fixture.close() }
-        let client = WeChatASRClient()
-        defer { client.cancel() }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
         let clock = ContinuousClock()
-        let started = clock.now
-        var firstDraft: Duration?
-        var updates = 0
-        client.onTranscript = { text in
-            if !text.isEmpty {
-                if firstDraft == nil { firstDraft = started.duration(to: clock.now) }
-                updates += 1
+
+        func runOnce(label: String) async throws -> String {
+            let client = WeChatASRClient()
+            defer { client.cancel() }
+            let started = clock.now
+            var firstDraft: Duration?
+            var updates = 0
+            client.onTranscript = { text in
+                if !text.isEmpty {
+                    if firstDraft == nil { firstDraft = started.duration(to: clock.now) }
+                    updates += 1
+                }
             }
+            try await client.start()
+            let connectDuration = started.duration(to: clock.now)
+            var nextSend = clock.now
+            for offset in stride(from: 0, to: data.count, by: 3200) {
+                let end = min(offset + 3200, data.count)
+                try await client.send(data.subdata(in: offset..<end))
+                nextSend += .milliseconds(100)
+                try await clock.sleep(until: nextSend)
+            }
+            let liveUpdates = updates
+            let stopped = clock.now
+            let final = try await client.finish()
+            let latency = stopped.duration(to: clock.now)
+            print("WeChat native live test (\(label)): connect=\(connectDuration), updates before stop=\(liveUpdates), first draft=\(String(describing: firstDraft)), stop to final=\(latency), finalUTF16=\(final.utf16.count)")
+            #expect(liveUpdates > 0)
+            #expect(!final.isEmpty)
+            return final
         }
-        try await client.start()
-        let connectDuration = started.duration(to: clock.now)
-        var nextSend = clock.now
-        while let pcm = try fixture.read(upToCount: 3200), !pcm.isEmpty {
-            try await client.send(pcm)
-            nextSend += .milliseconds(100)
-            try await clock.sleep(until: nextSend)
-        }
-        let liveUpdates = updates
-        let stopped = clock.now
-        let final = try await client.finish()
-        let latency = stopped.duration(to: clock.now)
-        print("WeChat native live test: connect=\(connectDuration), updates before stop=\(liveUpdates), first draft=\(String(describing: firstDraft)), stop to final=\(latency), finalUTF16=\(final.utf16.count)")
-        #expect(liveUpdates > 0)
-        #expect(!final.isEmpty)
+
+        let coldFinal = try await runOnce(label: "cold")
         for term in (ProcessInfo.processInfo.environment["UNTITLED_WECHAT_TEST_TERMS"] ?? "").split(separator: "|") {
-            #expect(final.contains(term))
+            #expect(coldFinal.contains(term))
         }
+        let warmFinal = try await runOnce(label: "warm")
+        #expect(!warmFinal.isEmpty)
     }
 }
