@@ -43,11 +43,11 @@
     {
       "id": "com.untitled.screenshot",
       "name": "截图",
-      "version": "1.10.1",
+      "version": "1.10.2",
       "summary": "截图、贴图、录屏与文字识别。",
       "author": "tietiezhi-1216",
-      "downloadURL": "https://github.com/tietiezhi-1216/untitled/releases/download/plugin-screenshot-v1.10.1/screenshot-1.10.1.zip",
-      "sha256": "0f821dcc592ec938c829cafcab47805da78e3224756c6b5e125bf9f36c11e618",
+      "downloadURL": "https://github.com/tietiezhi-1216/untitled/releases/download/plugin-screenshot-v1.10.2/screenshot-1.10.2.zip",
+      "sha256": "2341f8828540e99fb70b2f3f3dfa69f815ef4ae99fbfd83ce02b9f6970c72673",
       "icon": {
         "symbol": "viewfinder",
         "tint": "#467DDC"
