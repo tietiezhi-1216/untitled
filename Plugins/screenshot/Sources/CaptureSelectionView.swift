@@ -151,6 +151,15 @@ import QuartzCore
     }
 }
 
+/// macOS confines a window to a single display when Mission Control gives each
+/// display its own Space (the default). Only shared Spaces let one composite
+/// panel cover every screen; otherwise each display needs its own surface.
+@MainActor enum CaptureDisplayLayout {
+    static func canSpanDisplays(defaults: UserDefaults? = UserDefaults(suiteName: "com.apple.spaces")) -> Bool {
+        defaults?.bool(forKey: "spans-displays") ?? false
+    }
+}
+
 @MainActor final class CaptureSelector {
     private var panels: [NSPanel] = []
     private var completion: ((CaptureSelection?) -> Void)?
@@ -164,11 +173,15 @@ import QuartzCore
               automaticallyCopiesSelection: Bool = false, liveActions: Set<CaptureSelectionLiveAction> = [],
               outputHandler: CaptureSelectionOutputHandler? = nil, completion: @escaping (CaptureSelection?) -> Void) {
         self.completion=completion
-        if allowsShapes,screens.count>1 {
-            do { try showAcrossScreens(screens,windows:windows,elementDetectionAllowed:elementDetectionAllowed,
-                                      automaticallyCopiesSelection:automaticallyCopiesSelection,liveActions:liveActions,outputHandler:outputHandler) }
-            catch { finish(nil) }
-            return
+        if allowsShapes,screens.count>1,CaptureDisplayLayout.canSpanDisplays() {
+            do {
+                try showAcrossScreens(screens,windows:windows,elementDetectionAllowed:elementDetectionAllowed,
+                                      automaticallyCopiesSelection:automaticallyCopiesSelection,liveActions:liveActions,outputHandler:outputHandler)
+                return
+            } catch {
+                // A composite snapshot can fail, for example when it exceeds the
+                // pixel budget. Independent per-display surfaces still work.
+            }
         }
         for (screen,display,filter,image) in screens {
             let panel=CaptureSelectionPanel(contentRect:screen.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
