@@ -6,9 +6,14 @@ struct ShortcutsWorkspaceView: View {
     @EnvironmentObject private var store: AppStore
     @ViewState private var editingCommand: AppCommand?
     @ViewState private var isCreatingNew = false
+    @ViewState private var shortcutError: String?
 
     private var customCommands: [AppCommand] {
         store.commands(for: .shortcuts)
+    }
+
+    private var builtInFeaturesWithCommands: [FeatureID] {
+        FeatureID.allCases.filter { $0 != .shortcuts && !store.commands(for: $0).isEmpty }
     }
 
     var body: some View {
@@ -26,13 +31,72 @@ struct ShortcutsWorkspaceView: View {
                     )
                 )
                 if let status = store.priorityHotKeyStatus {
-                    Text(status).font(.caption).foregroundStyle(.orange)
+                    Text(status).font(.caption).foregroundStyle(store.priorityHotKeyRecoveryNeeded ? .orange : .secondary)
+                }
+                if store.shortcutRecoveryNeeded {
+                    HStack {
+                        Text("部分全局快捷键（优先模式、单修饰键或侧键）需要辅助功能权限。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button(store.permissions.hasShortcutRoutingAccess() ? "重试注册" : "前往授权") {
+                            if store.permissions.hasShortcutRoutingAccess() {
+                                store.retryHotKeys()
+                            } else {
+                                store.permissions.revealShortcutRoutingPermissions()
+                            }
+                        }
+                        .controlSize(.small)
+                    }
                 }
             } header: {
                 Text("全局调度")
             } footer: {
-                Text("优先响应模式需要 macOS「辅助功能」权限。")
+                Text("优先响应、单修饰键（如右 ⌘）和鼠标侧键需要 macOS「辅助功能」权限。")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            ForEach(builtInFeaturesWithCommands) { feature in
+                let enabled = store.isEnabled(feature)
+                Section {
+                    ForEach(store.commands(for: feature)) { command in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.title(for: command))
+                                    .font(.callout.weight(.medium))
+                                if let message = store.hotKeyErrors[command.id] {
+                                    Text(message).font(.caption).foregroundStyle(.red)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            ShortcutRecorder(
+                                hotKey: Binding(
+                                    get: { command.hotKey },
+                                    set: { updateBuiltInHotKey($0, for: command) }
+                                ),
+                                error: $shortcutError,
+                                allowedInputs: feature.allowedShortcutInputs
+                            )
+                            .frame(width: 170, height: 26)
+                            .disabled(!enabled)
+                            Button("清除") {
+                                updateBuiltInHotKey(nil, for: command)
+                            }
+                            .controlSize(.small)
+                            .disabled(!enabled || command.hotKey == nil)
+                        }
+                    }
+                    if let shortcutError {
+                        Text(shortcutError).font(.caption).foregroundStyle(.red)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text(feature.title)
+                        if !enabled {
+                            Text("（已停用）").foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
 
             Section {
@@ -104,6 +168,18 @@ struct ShortcutsWorkspaceView: View {
                 isNew: isCreatingNew
             )
             .environmentObject(store)
+        }
+    }
+
+    private func updateBuiltInHotKey(_ key: HotKey?, for command: AppCommand) {
+        var updated = command
+        updated.hotKey = key
+        updated.isEnabled = true
+        do {
+            try store.updateCommand(updated)
+            shortcutError = nil
+        } catch {
+            shortcutError = error.localizedDescription
         }
     }
 }

@@ -248,64 +248,16 @@ struct CaptureInputWindowFocus: NSViewRepresentable {
 }
 
 struct CaptureGlobalShortcutSettingsView: View {
-    @EnvironmentObject private var store: AppStore
     let feature: CaptureFeature
-    @ViewState private var error: String?
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(store.commands(for: .screenshot)) { command in
-                    LabeledContent {
-                        ShortcutRecorder(
-                            hotKey: Binding(get: { command.hotKey }, set: { set($0, for: command) }),
-                            error: $error,
-                            allowedInputs: FeatureID.screenshot.allowedShortcutInputs
-                        )
-                        .frame(width: 165, height: 26)
-                        .disabled(!store.isEnabled(.screenshot))
-                        .accessibilityLabel("修改\(store.title(for: command))快捷键")
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(store.title(for: command))
-                            if let message = store.hotKeyErrors[command.id] {
-                                Text(message).font(.caption).foregroundStyle(.red)
-                            }
-                        }
-                    }
-                    .panelRegion("capture.settings.shortcut.\(command.templateID ?? command.id.uuidString)")
-                }
-                if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                Button("恢复默认快捷键") {
-                    restoreDefaults()
-                }
-                .disabled(!store.isEnabled(.screenshot))
-            } footer: {
-                Text("框选后可在截图窗口按贴图快捷键。恢复贴图按关闭时间从近到远逐张恢复。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
+        FeatureShortcutsCard(
+            feature: .screenshot,
+            title: "全局快捷键",
+            defaultCommands: feature.defaultCommands,
+            footer: "框选后可在截图窗口按贴图快捷键。恢复贴图按关闭时间从近到远逐张恢复。"
+        )
         .panelRegion("capture.settings.shortcuts")
-    }
-
-    private func set(_ key: HotKey?, for command: AppCommand) {
-        var updated = command
-        updated.hotKey = key
-        updated.isEnabled = true
-        do {
-            try store.updateCommand(updated)
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func restoreDefaults() {
-        for cmd in store.commands(for: .screenshot) { store.deleteCommand(cmd.id) }
-        for cmd in feature.defaultCommands { try? store.addCommand(cmd) }
-        error = nil
     }
 }
 
