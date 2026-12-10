@@ -45,7 +45,6 @@ if [[ ! -d "$SDKROOT" || ! "$sdk_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ || ${sd
 fi
 printf '使用 macOS SDK %s，最低运行版本 %s\n' "$sdk_version" "$minimum_version"
 
-python3 scripts/prepare-plugin-resources.py --check
 # SwiftPM's Swift Build backend can use the SDK headers but record the deployment
 # version as the linked SDK. Pass the actual SDK version to ld as well.
 build_arguments=(--configuration "$configuration" --sdk "$SDKROOT"
@@ -62,7 +61,6 @@ staged_bundle="$staging_directory/Untitled.app"
 mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources"
 cp "$binary_directory/Untitled" "$staged_bundle/Contents/MacOS/Untitled"
 cp "$project_root/Resources/Info.plist" "$staged_bundle/Contents/Info.plist"
-cp "$project_root/Sources/Untitled/Resources/BundledPlugins.json" "$staged_bundle/Contents/Resources/BundledPlugins.json"
 "$project_root/scripts/build-icon.sh" "$staged_bundle/Contents/Resources/AppIcon.icns"
 
 UNTITLED_SIGNING_IDENTITY="$signing_identity" /bin/bash "$project_root/scripts/stage-plugin-resources.sh" "$staged_bundle"

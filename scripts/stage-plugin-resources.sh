@@ -16,7 +16,7 @@ read -r -a archs <<< "$UNTITLED_BUILD_ARCHS"
 for arch in "${archs[@]}"; do
     case "$arch" in arm64|x86_64) ;; *) echo "Unsupported app architecture: $arch" >&2; exit 1 ;; esac
 done
-for hook in "$root"/Plugins/*/Tools/stage-app-resources.sh; do
+for hook in "$root"/Features/*/Tools/stage-app-resources.sh; do
     [[ -f "$hook" && ! -L "$hook" ]] || continue
     /bin/bash "$hook" "$stage"
 done

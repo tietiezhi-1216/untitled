@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
+import UntitledCore
+@testable import UntitledCore
 
 @Suite(.serialized) @MainActor
 struct HostSoftwareUpdateTests {

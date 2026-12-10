@@ -1,11 +1,11 @@
 import AppKit
 import Carbon
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @Suite(.serialized) @MainActor
@@ -38,7 +38,7 @@ struct PriorityHotKeyRecoveryTests {
         defer { fixture.close() }
         let store=fixture.store!,system=fixture.system,sleeper=fixture.sleeper
         await exhaust(fixture)
-        #expect(sleeper.delays == PluginStore.priorityRecoveryDelays)
+        #expect(sleeper.delays == AppStore.priorityRecoveryDelays)
         #expect(!store.priorityRecoveryIsScheduled && sleeper.pendingCount == 0)
         #expect(store.priorityHotKeyRecoveryNeeded && !store.hotKeyErrors.isEmpty)
         #expect(system.startAttempts == 0)
@@ -87,20 +87,18 @@ struct PriorityHotKeyRecoveryTests {
         mouse.authorized = false; keyboard.ordinaryFails = false
         let center = HostPermissionCenter(drivers: [HostPermissionDriver(descriptor: .init(id: .accessibility, title: "AX", summary: "", symbol: "lock"),
             status: { mouse.authorized ? .authorized : .notGranted }, request: { mouse.permissionRequests += 1 }, openSettings: {})])
-        let store = PluginStore(directory: dir, permissions: center, ordinaryHotKeyDriver: keyboard.ordinaryDriver, sideButtonDriver: mouse.driver)
-        try store.installManifest(Fixture.manifest)
-        let id = Fixture.manifest.id
-        let letter = PluginCommand(action: .showMainWindow, hotKey: .init(keyCode: 3, modifiers: 0, key: "F"))
-        let side = PluginCommand(action: .showMainWindow, hotKey: .init(mouseButton: 3))
-        try store.saveCommand(letter, pluginID: id); try store.saveCommand(side, pluginID: id)
+        let store = AppStore(runtime: FeatureRuntimeRegistry([]), directory: dir, permissions: center, ordinaryHotKeyDriver: keyboard.ordinaryDriver, sideButtonDriver: mouse.driver)
+        let letter = AppCommand(featureID: .shortcuts, action: .showMainWindow, hotKey: .init(keyCode: 3, modifiers: 0, key: "F"))
+        let side = AppCommand(featureID: .shortcuts, action: .showMainWindow, hotKey: .init(mouseButton: 3))
+        try store.addCommand(letter); try store.addCommand(side)
         #expect(store.sideButtonRecoveryNeeded && !store.priorityHotKeysEnabled && !store.priorityRecoveryIsScheduled)
         #expect(Set(store.hotKeyErrors.keys) == [side.id] && keyboard.ordinaryHandler != nil && mouse.startAttempts == 0)
-        #expect(throws: PluginError.self) { try store.saveCommand(PluginCommand(action: .showMainWindow, hotKey: side.hotKey), pluginID: id) }
+        #expect(throws: PluginError.self) { try store.addCommand(AppCommand(featureID: .shortcuts, action: .showMainWindow, hotKey: side.hotKey)) }
         mouse.authorized = true
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         await settle()
         #expect(mouse.starts == 1 && !store.shortcutRecoveryNeeded && store.hotKeyErrors.isEmpty && mouse.permissionRequests == 0)
-        store.removeCommand(side.id, pluginID: id)
+        store.deleteCommand(side.id)
         #expect(mouse.stops == 1 && keyboard.ordinaryHandler != nil && !store.shortcutRecoveryNeeded)
         #expect(await store.prepareForQuit())
     }
@@ -128,7 +126,7 @@ struct PriorityHotKeyRecoveryTests {
         #expect(!store.priorityRecoveryIsScheduled && sleeper.pendingCount == 0)
     }
 
-    enum Stop:CaseIterable,Sendable { case pause,disablePriority,record,disablePlugin,uninstall,quit }
+    enum Stop:CaseIterable,Sendable { case pause,disablePriority,record,disableFeature,quit }
     @Test(arguments:Stop.allCases)
     func stoppingCancelsTheOnlyRecoveryTaskAndCannotRestartIt(stop:Stop) async throws {
         let fixture=try Fixture(secure:true)
@@ -139,8 +137,7 @@ struct PriorityHotKeyRecoveryTests {
         case .pause: fixture.store.setHotKeysPaused(true)
         case .disablePriority: fixture.store.setPriorityHotKeysEnabled(false)
         case .record: HotKeyRecordingSession.setRecording(true)
-        case .disablePlugin: fixture.store.setEnabled(false,pluginID:Fixture.manifest.id)
-        case .uninstall: fixture.store.uninstall(Fixture.manifest.id)
+        case .disableFeature: fixture.store.setEnabled(.shortcuts, false)
         case .quit: #expect(await fixture.store.prepareForQuit())
         }
         await settle()
@@ -157,16 +154,16 @@ struct PriorityHotKeyRecoveryTests {
         let fixture=try Fixture(secure:true)
         defer { fixture.close() }
         await settle()
-        var command=try #require(fixture.store.installed.first?.commands.first)
+        var command=try #require(fixture.store.commands(for: .shortcuts).first)
         command.hotKey=HotKey(keyCode:19,modifiers:UInt32(controlKey),key:"2")
-        try fixture.store.saveCommand(command,pluginID:Fixture.manifest.id)
+        try fixture.store.updateCommand(command)
         await settle()
         #expect(fixture.sleeper.pendingCount == 1 && fixture.sleeper.delays.count == 2)
         fixture.system.secure=false
         fixture.sleeper.advance()
         await settle()
         #expect(fixture.system.starts == 1 && fixture.store.hotKeyErrors.isEmpty)
-        #expect(fixture.store.installed.first?.commands == [command])
+        #expect(fixture.store.commands(for: .shortcuts) == [command])
         var opens=0
         fixture.store.showMainWindow={ opens += 1 }
         let handler=try #require(fixture.system.handler)
@@ -266,7 +263,7 @@ struct PriorityHotKeyRecoveryTests {
 
     private func exhaust(_ fixture:Fixture) async {
         await settle()
-        for _ in PluginStore.priorityRecoveryDelays { fixture.sleeper.advance();await settle() }
+        for _ in AppStore.priorityRecoveryDelays { fixture.sleeper.advance();await settle() }
     }
     private func settle() async { try? await Task.sleep(for:.milliseconds(20)) }
     private func event(_ type:CGEventType,code:CGKeyCode=18) throws -> CGEvent {
@@ -276,21 +273,16 @@ struct PriorityHotKeyRecoveryTests {
         return value
     }
     @MainActor private final class WeakStore {
-        weak var value:PluginStore?
-        init(_ value:PluginStore?) { self.value=value }
+        weak var value:AppStore?
+        init(_ value:AppStore?) { self.value=value }
     }
     @MainActor private final class Fixture {
         static var key:HotKey { HotKey(keyCode:18,modifiers:UInt32(controlKey),key:"1") }
-        static var manifest:PluginManifest {
-            PluginManifest(schemaVersion:1,id:"com.untitled.priority-recovery-tests",name:"Recovery",version:"1.0.0",
-                summary:"Test",author:"Tests",repository:HostInfo.repository,minimumHostVersion:"0.2.0",
-                actions:[.showMainWindow],templates:[CommandTemplate(id:"panel",title:"Panel",action:.showMainWindow)])
-        }
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent("PriorityRecovery-"+UUID().uuidString)
         let domain="PriorityRecovery-"+UUID().uuidString
         let system=System(),sleeper=Sleeper()
-        var store:PluginStore!
-        var recordURL:URL { directory.appendingPathComponent(Self.manifest.id+".json") }
+        var store:AppStore!
+        var recordURL:URL { directory.appendingPathComponent("state.json") }
         init(secure:Bool,authorized:Bool=true) throws {
             system.secure=secure;system.authorized=authorized
             let defaults=try #require(UserDefaults(suiteName:domain))
@@ -298,12 +290,11 @@ struct PriorityHotKeyRecoveryTests {
                 descriptor:.init(id:.accessibility,title:"AX",summary:"Test",symbol:"lock"),
                 status:{ [system] in system.authorized ? .authorized:.notGranted },
                 request:{ [system] in system.permissionRequests += 1 },openSettings:{})])
-            store=PluginStore(directory:directory,permissions:permissions,shortcutDefaults:defaults,
+            store=AppStore(runtime:FeatureRuntimeRegistry([]),directory:directory,permissions:permissions,shortcutDefaults:defaults,
                 priorityHotKeyDriver:system.driver,ordinaryHotKeyDriver:system.ordinaryDriver,
                 priorityRecoverySleep:{ [sleeper] in try await sleeper.sleep($0) })
-            try store.installManifest(Self.manifest)
             store.setPriorityHotKeysEnabled(true)
-            try store.saveCommand(PluginCommand(action:.showMainWindow,hotKey:Self.key),pluginID:Self.manifest.id)
+            try store.addCommand(AppCommand(featureID:.shortcuts,action:.showMainWindow,hotKey:Self.key))
         }
         func close() {
             store?.setHotKeysPaused(true)

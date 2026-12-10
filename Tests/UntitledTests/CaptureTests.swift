@@ -4,11 +4,11 @@ import ImageIO
 import PDFKit
 import SwiftUI
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @Suite(.serialized)
@@ -140,29 +140,36 @@ struct CaptureTests {
         #expect(PDFDocument(url: pdf)?.string?.contains("Capture 123") == true)
     }
 
-    @Test @MainActor func screenshotPluginInstallsThreeDefaultsAndPersistsHistory() throws {
+    @Test @MainActor func screenshotFeatureProvidesThreeDefaultsAndPersistsHistory() throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let manifest = try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: URL(fileURLWithPath: "Plugins/screenshot/manifest.json")))
-        try manifest.validate()
-        let store = PluginStore(directory: directory.appendingPathComponent("Plugins"), captureDirectory: directory.appendingPathComponent("Images"))
-        try store.installManifest(manifest)
-        #expect(store.installed[0].commands.count == 3)
-        let original = try #require(store.installed[0].commands.first { $0.action == .captureRegion })
-        #expect(original.hotKey?.display == "⌃1")
-        #expect(store.installed[0].manifest.hasCaptureCapability)
+        let capture = CaptureFeature(
+            directory: directory.appendingPathComponent("Images"),
+            usesLiveHistory: false,
+            usesLiveMouseRouting: false
+        )
+        let store = AppModules.makeStore(
+            modules: AppModules(capture: capture, sharing: PeripheralSharingFeature(isolated: true)),
+            directory: directory.appendingPathComponent("App"),
+            permissions: HostPermissionCenter(drivers: []),
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
+        #expect(store.commands(for: .screenshot).count == 3)
+        let original = try #require(store.commands(for: .screenshot).first { $0.action == .captureRegion })
+        #expect(original.hotKey?.display == "⌥A")
         var command = original
         command.hotKey = nil
-        try store.saveCommand(command, pluginID: manifest.id)
-        #expect(store.installed[0].commands[0] == command && store.installed[0].commands.count == 3)
-        let record = try store.screenshots.storeImage(solid(width: 100, height: 80, color: .blue))
+        try store.updateCommand(command)
+        #expect(store.commands(for: .screenshot).first == command && store.commands(for: .screenshot).count == 3)
+        let controller = capture.screenshots(in: store)
+        let record = try controller.storeImage(solid(width: 100, height: 80, color: .blue))
         let reloaded = ScreenshotController(directory: directory.appendingPathComponent("Images"))
         #expect(reloaded.history.first?.id == record.id)
         #expect(!ScreenshotController.safeFilename("../../bad.png"))
         #expect(!ScreenshotController.safeFilename("not-a-uuid.png"))
-        store.setEnabled(false, pluginID: manifest.id)
-        #expect(!store.installed.contains { $0.isEnabled && $0.manifest.hasCaptureCapability })
-        #expect(!store.screenshots.canUseFeatures())
+        store.setEnabled(.screenshot, false)
+        #expect(!store.isEnabled(.screenshot))
+        #expect(!controller.canUseFeatures())
         #expect(FileManager.default.fileExists(atPath: reloaded.url(record).path))
     }
 
@@ -541,358 +548,6 @@ struct CaptureTests {
             #expect(alpha(in: empty, x: knob.midX, y: knob.midY) == 0)
         }
     }
-
-    @Test @MainActor func screenshotHomeShowsOnlyHistoryAndSettingsContainThreeShortcutRows() async throws {
-        let directory = try temporary()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let manifest = try JSONDecoder().decode(
-            PluginManifest.self, from: Data(contentsOf: URL(fileURLWithPath: "Plugins/screenshot/manifest.json")))
-        let media = directory.appendingPathComponent("Images")
-        // Persist a closed pin before the workspace loads it. No pin window or system input is used.
-        let pinFixture = CapturePinManager(directory: media.appendingPathComponent("Pins"), displaysWindows: false)
-        let pinID = try pinFixture.create(solid(width: 120, height: 70, color: .systemGreen))
-        pinFixture.close(pinID)
-
-        let domain = "CaptureGalleryTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let store = PluginStore(directory: directory.appendingPathComponent("Plugins"),
-                                captureDirectory: media,
-                                ordinaryHotKeyDriver: .init(register: { _, _ in {} }),
-                                captureFactory: { path in
-            ScreenshotController(directory: path, globalMouse: CaptureGlobalMouse(preferences: {
-                CaptureGlobalMousePreferences(defaults: defaults)
-            }), historyDefaults: defaults)
-        })
-        try store.installManifest(manifest)
-        let ui = try #require(manifest.ui)
-        #expect(ui.items(in: .content) == [.component("history", "capture.history")])
-        let actions = ui.items(in: .headerTrailing)
-        let actionIDs = ["captureMenu", "info", "preferencesButton", "more"]
-        try #require(actions.map(\.id) == actionIDs)
-        let screenshotMenu = actions[0]
-        #expect(screenshotMenu.kind == .menu)
-        func commands(_ item: PluginUIItem) -> [String] {
-            [item.command].compactMap { $0 } + (item.items ?? []).flatMap(commands)
-        }
-        let screenshotCommands = Set(commands(screenshotMenu))
-        #expect(screenshotCommands.isSuperset(of: [
-            "capture.region", "capture.window", "capture.screen", "capture.delayed", "capture.copy", "capture.repeatRegion",
-            "capture.importImage", "capture.pinFiles", "capture.togglePins", "capture.restorePin",
-            "capture.scrollVertical", "capture.scrollHorizontal", "capture.record",
-        ]))
-        let managePins = try #require(ui.allItems.first { $0.id == "pinMenu.manage" })
-        #expect(managePins.panel == "pins" && managePins.presentation == .sheet)
-        let gear = try #require(ui.items(in: .headerTrailing).first { $0.id == "preferencesButton" })
-        #expect(gear.panel == "preferences" && gear.presentation == .sheet)
-        let preferencePages = try #require(ui.panel("preferences")?.slots?["content"]?.first)
-        #expect(preferencePages.panels == ["options", "shortcuts"])
-        #expect(ui.panel("options")?.component == "capture.options")
-        #expect(ui.panel("shortcuts")?.component == "capture.shortcuts")
-        #expect(ui.panel("windowShortcuts") == nil)
-        #expect(!screenshotCommands.contains("capture.pinClipboard") && !screenshotCommands.contains("capture.cycleGroup"))
-        #expect(!ui.allItems.contains { $0.component == "host.addCommand" || $0.component == "capture.localShortcuts" })
-
-        let navigation = PluginUINavigation()
-        let context = PluginUIContext(pluginID: manifest.id, store: store, navigation: navigation)
-        let capture = store.screenshots
-        defer { capture.deactivate() }
-        let olderImage = try solid(width: 160, height: 90, color: .systemGray)
-        for _ in 0..<12 { try capture.storeImage(olderImage) }
-        let square = try capture.storeImage(solid(width: 240, height: 240, color: .systemPink))
-        let first = try capture.storeImage(solid(width: 610, height: 125, color: .systemBlue))
-        let second = try capture.storeImage(solid(width: 182, height: 814, color: .systemOrange))
-        let third = try capture.storeImage(solid(width: 320, height: 220, color: .systemPurple))
-        #expect(capture.pinManager.records.first?.id == pinID)
-
-        let layout = PluginUILayoutView(slots: ui.slots, context: context, root: true)
-            .environmentObject(store)
-        let sizes: [(CGSize, NSAppearance.Name, Int)] = [
-            (CGSize(width: 655, height: 580), .aqua, 3),
-            (CGSize(width: 944, height: 855), .darkAqua, 4),
-        ]
-        var metadataHeight: CGFloat?
-        for (size, appearance, columnCount) in sizes {
-            let records = [third, second, first, square].prefix(columnCount)
-            let last = try #require(records.last)
-            let frames = try await capturePanelFrames(layout, size: size, appearance: appearance,
-                                                      preview: "history-\(columnCount)-columns") { host, frames in
-                let card = try #require(frames["capture.history.card.\(last.id.uuidString)"])
-                try verifyPersistentHistoryScroller(in: host, lastColumnEdge: card.maxX)
-                let labels = headerHoverAnchors(in: host).map(\.title)
-                #expect(Set(labels) == Set(["截图操作", "插件详情", "截图设置", "插件更多操作"]))
-            }
-            let header = try #require(frames["panel.header"])
-            let toolbar = try #require(frames["plugin.header.actions"])
-            let identity = try #require(frames["plugin.ui.identity"])
-            let viewport = try #require(frames["plugin.content.bounds"])
-            let title = try #require(frames["capture.history.summary"])
-            let gallery = try #require(frames["capture.history.gallery"])
-            #expect(header.contains(toolbar) && identity.maxX < toolbar.minX)
-            let buttons = try actionIDs.map { try #require(frames["plugin.ui.\($0)"]) }
-            for button in buttons {
-                #expect(toolbar.contains(button))
-                #expect(abs(button.width - PanelLayout.headerActionSize) < 1)
-                #expect(abs(button.height - PanelLayout.headerActionSize) < 1)
-                #expect(abs(button.midY - toolbar.midY) < 1)
-            }
-            for (left, right) in zip(buttons, buttons.dropFirst()) {
-                #expect(abs(right.minX - left.maxX - PanelLayout.headerActionSpacing) < 1)
-            }
-            #expect(frames["plugin.toolbar"] == nil && frames["plugin.footer"] == nil)
-            #expect(frames["plugin.ui.pages.tabs"] == nil && frames["capture.pins"] == nil)
-            #expect(title.minY == viewport.minY && viewport.contains(gallery))
-            #expect(abs(title.maxX + PanelLayout.contentInset - viewport.maxX) < 1)
-            let cards = try records.map { record in
-                let card = try #require(frames["capture.history.card.\(record.id.uuidString)"])
-                let metadata = try #require(frames["capture.history.metadata.\(record.id.uuidString)"])
-                #expect(gallery.contains(card))
-                #expect(abs(card.height - card.width * 0.75) < 1)
-                #expect(abs(card.maxY - metadata.maxY) < 1 && abs(card.width - metadata.width) < 1)
-                if let metadataHeight { #expect(abs(metadata.height - metadataHeight) < 1) }
-                else { metadataHeight = metadata.height }
-                return card
-            }
-            #expect(cards.allSatisfy { abs($0.midY - cards[0].midY) < 1 })
-            for (left, right) in zip(cards, cards.dropFirst()) {
-                #expect(abs(right.minX - left.maxX - 14) < 1)
-            }
-        }
-
-        // The simplified gear sheet uses the same manifest routing as the app.
-        let settings = PluginPanelSheet(panelID: "preferences", context: context).environmentObject(store)
-        navigation.open("options", presentation: .inline, interface: ui)
-        let generalFrames = try await capturePanelFrames(settings, size: CGSize(width: 720, height: 600),
-                                                         appearance: .darkAqua, preview: "history-retention")
-        let generalBounds = try #require(generalFrames["plugin.sheet.content.bounds"])
-        #expect(generalBounds.contains(try #require(generalFrames["capture.settings.historyRetention"])))
-        #expect(capture.historyRetentionDays == CaptureHistoryRetention.defaultDays)
-
-        navigation.open("shortcuts", presentation: .inline, interface: ui)
-        #expect(navigation.inlinePanel == nil && navigation.selectedTabs["preferencesPages"] == "shortcuts")
-        let settingsFrames = try await capturePanelFrames(settings, size: CGSize(width: 720, height: 600),
-                                                          appearance: .darkAqua, preview: "shortcuts")
-        let settingsBounds = try #require(settingsFrames["plugin.sheet.content.bounds"])
-        for id in ["region", "pin", "restore-pin"] {
-            #expect(settingsBounds.contains(try #require(settingsFrames["capture.settings.shortcut.\(id)"])))
-        }
-        #expect(settingsFrames.keys.filter { $0.hasPrefix("capture.settings.shortcut.") }.count == 3)
-        #expect(settingsFrames["plugin.ui.shortcut.windowBindings"] == nil)
-
-        let pins = PluginPanelSheet(panelID: "pins", context: context).environmentObject(store)
-        let pinsFrames = try await capturePanelFrames(pins, size: CGSize(width: 660, height: 560),
-                                                      appearance: .darkAqua, preview: "manage-pins")
-        #expect(pinsFrames["capture.pins.toolbar"] != nil)
-        #expect(capture.pinManager.records.first?.id == pinID)
-    }
-
-    @Test @MainActor func headerHintsAppearForMenusAndButtonsWithoutMovingHistory() async throws {
-        let work = try temporary()
-        defer { try? FileManager.default.removeItem(at: work) }
-        let manifest = try JSONDecoder().decode(
-            PluginManifest.self, from: Data(contentsOf: URL(fileURLWithPath: "Plugins/screenshot/manifest.json")))
-        let domain = "CaptureHeaderHintTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let store = PluginStore(directory: work.appendingPathComponent("Plugins"),
-                                captureDirectory: work.appendingPathComponent("Capture"),
-                                ordinaryHotKeyDriver: .init(register: { _, _ in {} }),
-                                captureFactory: { path in
-            ScreenshotController(directory: path, globalMouse: CaptureGlobalMouse(preferences: {
-                CaptureGlobalMousePreferences(defaults: defaults)
-            }), historyDefaults: defaults)
-        })
-        try store.installManifest(manifest)
-        store.setEnabled(false, pluginID: manifest.id)
-
-        let bounds = Bounds()
-        let measured = PluginWorkspaceView(pluginID: manifest.id)
-            .environmentObject(store)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .coordinateSpace(name: PanelLayout.coordinateSpace)
-            .onPreferenceChange(PanelLayoutBoundsKey.self) { value in
-                MainActor.assumeIsolated { bounds.frames = value }
-            }
-        let host = NSHostingView(rootView: measured)
-        let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 655, height: 580),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.orderFrontRegardless()
-        defer { window.close(); window.contentView = nil }
-
-        func settle() async throws {
-            for _ in 0..<4 {
-                host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
-        func waitForHint() async throws -> CGRect {
-            for _ in 0..<20 {
-                try await settle()
-                if let hint = bounds.frames["plugin.header.hoverHint"] { return hint }
-            }
-            return try #require(bounds.frames["plugin.header.hoverHint"])
-        }
-        try await settle()
-        let anchors = headerHoverAnchors(in: host)
-        let menu = try #require(anchors.first { $0.title == "截图操作" })
-        let settings = try #require(anchors.first { $0.title == "截图设置" })
-        let more = try #require(anchors.first { $0.title == "插件更多操作" })
-        for anchor in [menu, settings, more] {
-            let area = try #require(anchor.trackingAreas.first { $0.owner === anchor })
-            #expect(area.options.contains([.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow]))
-            #expect(anchor.bounds.size == CGSize(width: 32, height: 32))
-            #expect(anchor.hitTest(CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)) == nil)
-        }
-
-        let motion = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: .zero,
-            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
-            eventNumber: 1, clickCount: 0, pressure: 0))
-        // Test before and after the dwell without assuming the host will paint
-        // four layout passes in less than 300ms on a shared CI runner.
-        func pauseDwell(_ anchor: PluginHeaderHoverTracking.Anchor) -> AsyncStream<Void>.Continuation {
-            let (gate, release) = AsyncStream<Void>.makeStream()
-            anchor.waitForDwell = { duration in
-                #expect(duration == .milliseconds(300))
-                for await _ in gate {}
-            }
-            return release
-        }
-        let menuDwell = pauseDwell(menu)
-        defer { menuDwell.finish() }
-        let before = bounds.frames
-        #expect(before["plugin.header.hoverHint"] == nil)
-        menu.mouseEntered(with: motion)
-        try await settle()
-        #expect(bounds.frames["plugin.header.hoverHint"] == nil)
-        menuDwell.finish()
-        let menuHint = try await waitForHint()
-        let menuButton = try #require(before["plugin.ui.captureMenu"])
-        #expect(abs(menuHint.minY - menuButton.maxY - 6) < 1)
-        #expect(abs(menuHint.midX - menuButton.midX) < 1)
-        #expect(bounds.frames["plugin.content.bounds"] == before["plugin.content.bounds"])
-        #expect(bounds.frames["plugin.header.actions"] == before["plugin.header.actions"])
-
-        if let path = ProcessInfo.processInfo.environment["UNTITLED_CAPTURE_HISTORY_PREVIEWS"],
-           let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let url = URL(fileURLWithPath: path).appendingPathComponent("screenshot-toolbar-hover.png")
-            try bitmap.representation(using: .png, properties: [:])?.write(to: url)
-        }
-
-        // Entering a different control clears the old name before showing the next.
-        let settingsDwell = pauseDwell(settings)
-        defer { settingsDwell.finish() }
-        settings.mouseEntered(with: motion)
-        try await settle()
-        #expect(bounds.frames["plugin.header.hoverHint"] == nil)
-        settingsDwell.finish()
-        let settingsHint = try await waitForHint()
-        #expect(settingsHint.midX > menuHint.midX)
-        settings.mouseExited(with: motion)
-        try await settle()
-        #expect(bounds.frames["plugin.header.hoverHint"] == nil)
-
-        more.mouseEntered(with: motion)
-        let moreHint = try await waitForHint()
-        #expect(moreHint.maxX <= host.bounds.maxX - 7)
-        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
-        try await settle()
-        #expect(bounds.frames["plugin.header.hoverHint"] == nil)
-
-        // Leaving before a pending dwell completes must not show a stale tooltip.
-        let cancelledDwell = pauseDwell(menu)
-        defer { cancelledDwell.finish() }
-        menu.mouseEntered(with: motion)
-        try await settle()
-        menu.mouseExited(with: motion)
-        cancelledDwell.finish()
-        try await settle()
-        #expect(bounds.frames["plugin.header.hoverHint"] == nil)
-    }
-
-    @MainActor private func headerHoverAnchors(in view: NSView) -> [PluginHeaderHoverTracking.Anchor] {
-        if let anchor = view as? PluginHeaderHoverTracking.Anchor { return [anchor] }
-        return view.subviews.flatMap { headerHoverAnchors(in: $0) }
-    }
-
-    @MainActor private func capturePanelFrames<Body: View>(_ view: Body, size: CGSize,
-                                                           appearance: NSAppearance.Name,
-                                                           preview: String,
-                                                           verify: ((NSView, [String: CGRect]) throws -> Void)? = nil) async throws -> [String: CGRect] {
-        let observation = Bounds()
-        let measured = view
-            .background(Color(nsColor: .windowBackgroundColor))
-            .coordinateSpace(name: PanelLayout.coordinateSpace)
-            .onPreferenceChange(PanelLayoutBoundsKey.self) { value in
-                MainActor.assumeIsolated { observation.frames = value }
-            }
-        let host = NSHostingView(rootView: measured)
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
-                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: appearance)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        defer { window.close() }
-        for _ in 0..<8 {
-            host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        if let path = ProcessInfo.processInfo.environment["UNTITLED_CAPTURE_HISTORY_PREVIEWS"],
-           let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let url = URL(fileURLWithPath: path).appendingPathComponent("\(appearance.rawValue)-\(preview).png")
-            try bitmap.representation(using: .png, properties: [:])?.write(to: url)
-        }
-        let frames = observation.frames
-        try verify?(host, frames)
-        return frames
-    }
-
-    @MainActor private func verifyPersistentHistoryScroller(in host: NSView, lastColumnEdge: CGFloat) throws {
-        func findAnchor(in view: NSView) -> PanelGalleryScrollIndicator.Anchor? {
-            if let view = view as? PanelGalleryScrollIndicator.Anchor { return view }
-            return view.subviews.lazy.compactMap { findAnchor(in: $0) }.first
-        }
-        let anchor = try #require(findAnchor(in: host))
-        let scroll = try #require(anchor.enclosingScrollView)
-        let scroller = try #require(scroll.verticalScroller as? PanelGalleryScroller)
-        #expect(scroll.scrollerStyle == .legacy && scroller.scrollerStyle == .legacy && !scroll.autohidesScrollers)
-        #expect(abs(scroll.contentSize.width + scroller.bounds.width - scroll.bounds.width) < 1)
-        #expect(abs(scroll.contentSize.height - scroll.bounds.height) < 1)
-        #expect(scroller.isEnabled && !scroller.isHiddenOrHasHiddenAncestor && scroller.alphaValue == 1)
-        #expect(scroller.knobProportion > 0 && scroller.knobProportion < 1)
-        #expect(scroller.target === scroll && scroller.action != nil)
-
-        let gallery = scroll.convert(scroll.bounds, to: host)
-        let indicator = scroller.convert(scroller.bounds, to: host)
-        let knob = scroller.convert(scroller.rect(for: .knob), to: host)
-        #expect(abs(host.bounds.maxX - indicator.maxX - 8) < 1)
-        #expect(!knob.isEmpty && indicator.contains(knob))
-        #expect(indicator.minX - lastColumnEdge >= 7)
-        #expect(indicator.minY - gallery.minY >= 5)
-        #expect(gallery.maxY - indicator.maxY >= 5)
-
-        let nativeKnob = scroller.rect(for: .knob)
-        let knobCenter = scroller.convert(CGPoint(x: nativeKnob.midX, y: nativeKnob.midY), to: nil)
-        #expect(scroller.testPart(knobCenter) == .knob)
-        let clip = scroll.contentView
-        let origin = clip.bounds.origin
-        let document = try #require(scroll.documentView)
-        let top = document.frame.minY
-        clip.scroll(to: CGPoint(x: origin.x, y: abs(origin.y - top) < 10 ? top + 120 : top))
-        scroll.reflectScrolledClipView(clip)
-        #expect(abs(clip.bounds.minY - origin.y) > 1)
-        #expect(abs(scroller.rect(for: .knob).midY - nativeKnob.midY) > 1)
-
-        // Local refresh must not replace the scroller or its current position.
-        anchor.installScroller()
-        #expect(scroll.verticalScroller === scroller && !scroll.autohidesScrollers)
-    }
-
-    @MainActor private final class Bounds { var frames: [String: CGRect] = [:] }
 
     private func solid(width: Int, height: Int, color: NSColor) throws -> CGImage {
         let context = try CaptureImage.context(width: width, height: height)

@@ -3,11 +3,11 @@ import Carbon
 import Combine
 import Foundation
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @Suite(.serialized) struct DoubaoDictationTests {
@@ -94,17 +94,22 @@ import UntitledPluginSDK
                 return mouse?(type, event) ?? false
             }
         }
-        let inputs = Inputs(), manifest = try pluginManifest()
-        let store = PluginStore(directory: dir, permissions: permissionCenter(), ordinaryHotKeyDriver: inputs.keyboard,
-                                sideButtonDriver: inputs.pointer, dictationFactory: { deps.controller(preferencesURL: $0) })
-        try store.installManifest(manifest)
+        let inputs = Inputs()
+        let speech = SpeechFeature(factory: { deps.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: dir,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: inputs.keyboard,
+            sideButtonDriver: inputs.pointer
+        )
         #expect(inputs.mouse == nil && !store.priorityHotKeysEnabled)
-        var hold = try #require(store.installed[0].commands.first { $0.action == .holdDoubaoDictation })
-        var toggle = try #require(store.installed[0].commands.first { $0.action == .toggleDoubaoDictation })
+        var hold = try #require(store.commands(for: .speech).first { $0.action == .holdDoubaoDictation })
+        var toggle = try #require(store.commands(for: .speech).first { $0.action == .toggleDoubaoDictation })
         hold.hotKey = .init(mouseButton: 3); let letter = HotKey(keyCode: 3, modifiers: 0, key: "F"); toggle.hotKey = letter
-        try store.saveCommand(hold, pluginID: manifest.id); try store.saveCommand(toggle, pluginID: manifest.id)
+        try store.updateCommand(hold); try store.updateCommand(toggle)
         #expect(deps.sessions.isEmpty && store.hotKeyErrors.isEmpty)
-        let controller = store.doubaoDictation(for: manifest.id)
+        let controller = speech.controller(in: store)
         #expect(try inputs.side(.otherMouseDown)); #expect(try inputs.side(.otherMouseDown))
         try await wait { controller.phase == .listening }
         #expect(deps.sessions.count == 1 && deps.microphones[0].started == 1)
@@ -116,9 +121,15 @@ import UntitledPluginSDK
         try await wait { controller.phase == .idle && controller.history.entries.count == 2 }
         #expect(deps.sessions.count == 2)
         store.setHotKeysPaused(true); #expect(inputs.mouse == nil && inputs.keys.isEmpty)
-        let reopened = PluginStore(directory: dir, permissions: permissionCenter(), ordinaryHotKeyDriver: inputs.keyboard, sideButtonDriver: inputs.pointer)
-        #expect(reopened.installed[0].commands.contains(hold) && reopened.installed[0].commands.contains(toggle))
-        reopened.setEnabled(false, pluginID: manifest.id); #expect(inputs.mouse == nil && inputs.keys.isEmpty)
+        let reopened = AppStore(
+            runtime: FeatureRuntimeRegistry([SpeechFeature()]),
+            directory: dir,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: inputs.keyboard,
+            sideButtonDriver: inputs.pointer
+        )
+        #expect(reopened.commands(for: .speech).contains(hold) && reopened.commands(for: .speech).contains(toggle))
+        reopened.setEnabled(.speech, false); #expect(inputs.mouse == nil && inputs.keys.isEmpty)
     }
 
     @Test @MainActor func defaultRightCommandHoldsThenFinalizesWithoutStartingOnShortcuts() async throws {
@@ -134,13 +145,19 @@ import UntitledPluginSDK
                 #expect(hook?(.flagsChanged,e) == false)
             }
         }
-        let root = temporary(), h = Hardware(), d = Dependencies(), m = try pluginManifest()
+        let root = temporary(), h = Hardware(), d = Dependencies()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = PluginStore(directory: root, permissions: permissionCenter(), ordinaryHotKeyDriver: .init(register: { key, _ in
-            #expect(!key.isRightCommand); return {}
-        }), modifierDriver: h.driver, dictationFactory: { d.controller(preferencesURL: $0) })
-        try store.installManifest(m)
-        let c = store.doubaoDictation(for: m.id)
+        let speech = SpeechFeature(factory: { d.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: root,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: .init(register: { key, _ in
+                #expect(!key.isRightCommand); return {}
+            }),
+            modifierDriver: h.driver
+        )
+        let c = speech.controller(in: store)
         #expect(!store.priorityHotKeysEnabled && store.hotKeyErrors.isEmpty && d.microphones.isEmpty)
         try h.edge(true); try h.edge(false)
         h.otherInput = true; try h.edge(true); try await Task.sleep(for: .milliseconds(310)); try h.edge(false)
@@ -231,37 +248,6 @@ import UntitledPluginSDK
         d.sessions[0].finalText = " \n\t"; d.sessions[0].onTranscript?("待校验")
         c.stopRecording(); try await wait { c.phase == .idle }
         #expect(d.targetCaptures == 0 && d.copies.isEmpty && c.notice.contains("草稿") && c.history.entries.isEmpty)
-    }
-
-    @Test @MainActor func reimportOnlyReportsAnInterruptionForAnActiveDictation() async throws {
-        let root = temporary()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let dependencies = Dependencies()
-        let store = PluginStore(directory: root, permissions: permissionCenter(),
-                                ordinaryHotKeyDriver: .init(register: { _, _ in {} }),
-                                dictationFactory: { dependencies.controller(preferencesURL: $0) })
-        let manifest = try pluginManifest()
-        try store.installManifest(manifest)
-        let controller = store.doubaoDictation(for: manifest.id)
-        try store.installManifest(manifest) // Open panel, then reimport while idle.
-        #expect(controller.notice.isEmpty && dependencies.sessions.isEmpty && dependencies.microphones.isEmpty)
-
-        // An idle lifecycle refresh must not replace a real, earlier startup error.
-        let permissionGate = controller.requirePermissions
-        controller.requirePermissions = { _ in throw HostPermissionError.missing }
-        #expect(throws: HostPermissionError.self) { try controller.toggle() }
-        try store.installManifest(manifest)
-        #expect(controller.notice == HostPermissionError.missing.localizedDescription)
-        controller.requirePermissions = permissionGate
-        try controller.toggle()
-        try await wait { controller.phase == .listening }
-        let session = dependencies.sessions[0], late = session.onTranscript
-        session.onTranscript?("未定稿")
-        try store.installManifest(manifest)
-        late?("过期回调")
-        #expect(controller.phase == .idle && session.cancelled > 0 && dependencies.microphones[0].stopped > 0)
-        #expect(controller.notice.contains("中断") && controller.resultText == "未定稿")
-        #expect(controller.history.entries.isEmpty)
     }
 
     @Test @MainActor func secureFieldIsNeverWrittenAndMissingMicrophoneStillBlocksCapture() async throws {
@@ -392,18 +378,22 @@ import UntitledPluginSDK
 
     @Test(arguments: EscapeStage.allCases) @MainActor
     func escapeCancelsOnlyTheActiveUtterance(_ stage: EscapeStage) async throws {
-        let folder = temporary(), d = Dependencies(), keys = EscapeKeys(), manifest = try pluginManifest()
+        let folder = temporary(), d = Dependencies(), keys = EscapeKeys()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let store = PluginStore(directory: folder, permissions: permissionCenter(), ordinaryHotKeyDriver: keys.driver,
-                                dictationFactory: { d.controller(preferencesURL: $0) })
-        try store.installManifest(manifest)
-        let c = store.doubaoDictation(for: manifest.id)
+        let speech = SpeechFeature(factory: { d.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: folder,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: keys.driver
+        )
+        let c = speech.controller(in: store)
         defer { c.cancel() }
         #expect(keys.handlers[EscapeKeys.bare] == nil && keys.handlers[EscapeKeys.withCommand] == nil)
-        let hold = try #require(store.installed.first?.commands.first { $0.action == .holdDoubaoDictation })
+        let hold = try #require(store.commands(for: .speech).first { $0.action == .holdDoubaoDictation })
         d.suspendStart = stage == .connecting
-        if stage == .hold { try store.performDictationAction(.holdDoubaoDictation, pluginID: manifest.id, holdCommandID: hold.id) }
-        else { try store.performDictationAction(.toggleDoubaoDictation, pluginID: manifest.id) }
+        if stage == .hold { try speech.perform(.holdDoubaoDictation, holdCommandID: hold.id, in: store) }
+        else { try speech.perform(.toggleDoubaoDictation, in: store) }
         try await wait { stage == .connecting ? d.sessions.first?.started == 1 : c.phase == .listening }
         let session = try #require(d.sessions.first)
         let lateDraft = session.onTranscript
@@ -433,12 +423,16 @@ import UntitledPluginSDK
     }
 
     @Test @MainActor func escapeTracksShortcutPauseAndReleasesOnDisable() async throws {
-        let folder = temporary(), d = Dependencies(), keys = EscapeKeys(), manifest = try pluginManifest()
+        let folder = temporary(), d = Dependencies(), keys = EscapeKeys()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let store = PluginStore(directory: folder, permissions: permissionCenter(), ordinaryHotKeyDriver: keys.driver,
-                                dictationFactory: { d.controller(preferencesURL: $0) })
-        try store.installManifest(manifest)
-        let c = store.doubaoDictation(for: manifest.id)
+        let speech = SpeechFeature(factory: { d.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: folder,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: keys.driver
+        )
+        let c = speech.controller(in: store)
         defer { c.cancel(); HotKeyRecordingSession.setRecording(false) }
         try c.toggle()
         try await wait { c.phase == .listening }
@@ -448,27 +442,32 @@ import UntitledPluginSDK
         store.setHotKeysPaused(false)
         #expect(keys.handlers[EscapeKeys.bare] != nil)
         HotKeyRecordingSession.setRecording(true)
-        #expect(keys.handlers[EscapeKeys.bare] == nil && c.phase == .listening)
+        try await wait { keys.handlers[EscapeKeys.bare] == nil }
+        #expect(c.phase == .listening)
         HotKeyRecordingSession.setRecording(false)
-        #expect(keys.handlers[EscapeKeys.bare] != nil)
-        store.setEnabled(false, pluginID: manifest.id)
+        try await wait { keys.handlers[EscapeKeys.bare] != nil }
+        store.setEnabled(.speech, false)
         #expect(keys.handlers[EscapeKeys.bare] == nil && c.phase == .idle)
     }
 
     @Test @MainActor func occupiedEscapeLeavesExistingShortcutsAndDeliveryIntact() async throws {
-        let folder = temporary(), d = Dependencies(), keys = EscapeKeys(), manifest = try pluginManifest()
+        let folder = temporary(), d = Dependencies(), keys = EscapeKeys()
         defer { try? FileManager.default.removeItem(at: folder) }
         keys.occupied = [EscapeKeys.bare]
-        let store = PluginStore(directory: folder, permissions: permissionCenter(), ordinaryHotKeyDriver: keys.driver,
-                                dictationFactory: { d.controller(preferencesURL: $0) })
-        try store.installManifest(manifest)
-        let commands = store.installed.first?.commands
-        let c = store.doubaoDictation(for: manifest.id)
+        let speech = SpeechFeature(factory: { d.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: folder,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: keys.driver
+        )
+        let commands = store.commands(for: .speech)
+        let c = speech.controller(in: store)
         defer { c.cancel() }
         try c.toggle()
         try await wait { c.phase == .listening }
-        #expect(keys.handlers[EscapeKeys.bare] == nil && store.installed.first?.commands == commands)
-        try store.performDictationAction(.cancelDoubaoDictation, pluginID: manifest.id)
+        #expect(keys.handlers[EscapeKeys.bare] == nil && store.commands(for: .speech) == commands)
+        try speech.perform(.cancelDoubaoDictation, in: store)
         #expect(c.phase == .idle && d.targetCaptures == 0 && d.copies.isEmpty)
 
         keys.occupied.removeAll()
@@ -692,28 +691,6 @@ import UntitledPluginSDK
         #expect(d.target.writes.isEmpty && d.target.finalCalls == 0 && d.targetCaptures == 0 && d.copies.isEmpty && c.history.entries.isEmpty)
     }
 
-    @Test @MainActor func forkedPluginGetsScopedEscapeAndStopsItOnDisable() async throws {
-        let folder = temporary(), d = Dependencies(), keys = EscapeKeys()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        var payload = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-        payload["id"] = "test.voice-fork"
-        let manifest = try JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: payload))
-        let store = PluginStore(directory: folder, permissions: permissionCenter(), ordinaryHotKeyDriver: keys.driver,
-                                dictationFactory: { d.controller(preferencesURL: $0) })
-        try store.installManifest(manifest)
-        let controller = store.doubaoDictation(for: manifest.id)
-        defer { controller.cancel() }
-        try store.performDictationAction(.toggleDoubaoDictation, pluginID: manifest.id)
-        try await wait { controller.phase == .listening }
-        let cancel = try #require(keys.handlers[EscapeKeys.bare])
-        cancel(true)
-        #expect(controller.phase == .idle && keys.handlers[EscapeKeys.bare] == nil)
-        try store.performDictationAction(.toggleDoubaoDictation, pluginID: manifest.id)
-        try await wait { controller.phase == .listening }
-        store.setEnabled(false, pluginID: manifest.id)
-        #expect(controller.phase == .idle && keys.handlers[EscapeKeys.bare] == nil && d.copies.isEmpty)
-    }
-
     @Test @MainActor func networkFailureAndPermissionRevocationStopAudio() async throws {
         let dependencies = Dependencies()
         let controller = dependencies.allowedController()
@@ -731,105 +708,68 @@ import UntitledPluginSDK
         #expect(dependencies.sessions[1].cancelled > 0)
     }
 
-    enum PreviousHold: CaseIterable, Sendable { case stock, custom, cleared, disabled, deleted, occupiedHere, occupiedElsewhere }
-    @Test(arguments: PreviousHold.allCases) @MainActor func onlyTheStockHoldDefaultMigrates(_ previous: PreviousHold) throws {
-        let root = temporary(); defer { try? FileManager.default.removeItem(at: root) }
-        let m = try pluginManifest(), deps = Dependencies()
-        let store = PluginStore(directory: root, permissions: permissionCenter(), ordinaryHotKeyDriver: .init(register: { _, _ in {} }),
-            modifierDriver: .init(start: { _ in {} }, secureInput: { false }, keyIsDown: { _ in false }), dictationFactory: { deps.controller(preferencesURL: $0) })
-        var old = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-        old["version"] = "1.2.3"; old["minimumHostVersion"] = "0.13.30"
-        old.removeValue(forKey: "styles") // This manifest predates the HUD style contract.
-        let tooOld = try JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: old))
-        #expect(throws: PluginError.self) { try tooOld.validate() }
-        var templates = try #require(old["templates"] as? [[String: Any]])
-        let i = try #require(templates.firstIndex { $0["id"] as? String == "doubao.hold" })
-        templates[i]["defaultHotKey"] = ["keyCode": 49, "modifiers": 6656, "key": "空格"]; old["templates"] = templates
-        try store.installManifest(JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: old)))
-        var hold = try #require(store.installed[0].commands.first { $0.templateID == "doubao.hold" })
-        switch previous {
-        case .stock: break
-        case .custom: hold.hotKey = .init(mouseButton: 3); try store.saveCommand(hold, pluginID: m.id)
-        case .cleared: hold.hotKey = nil; try store.saveCommand(hold, pluginID: m.id)
-        case .disabled: hold.isEnabled = false; try store.saveCommand(hold, pluginID: m.id)
-        case .deleted: store.removeCommand(hold.id, pluginID: m.id)
-        case .occupiedHere:
-            var other = try #require(store.installed[0].commands.first { $0.action == .toggleDoubaoDictation }); other.hotKey = .rightCommand
-            try store.saveCommand(other, pluginID: m.id)
-        case .occupiedElsewhere:
-            let other = PluginManifest(schemaVersion: 1, id: "com.untitled.right-cmd-test", name: "Test", version: "1.0.0", summary: "Test", author: "Test", repository: HostInfo.repository, minimumHostVersion: "0.2.0", actions: [.showMainWindow], templates: [])
-            try store.installManifest(other); try store.saveCommand(.init(action: .showMainWindow, hotKey: .rightCommand), pluginID: other.id)
-        }
-        var expected = try #require(store.installed.first { $0.id == m.id }?.commands)
-        if previous == .stock { let j = try #require(expected.firstIndex { $0.id == hold.id }); expected[j].hotKey = .rightCommand }
-        try store.installManifest(m); try store.installManifest(m)
-        #expect(store.installed.first { $0.id == m.id }?.commands == expected && deps.sessions.isEmpty && deps.microphones.isEmpty)
-    }
-
     @Test @MainActor func panelActionWorksWithoutAccessibilityAndNeverPresentsPermissionManagement() async throws {
-        let d = Dependencies(), root = temporary(), m = try pluginManifest()
+        let d = Dependencies(), root = temporary()
         defer { try? FileManager.default.removeItem(at: root) }
         let center = HostPermissionCenter(drivers: [HostPermissionID.microphone, .accessibility].map { id in
             .init(descriptor: .init(id: id, title: id.rawValue, summary: "测试", symbol: "checkmark"),
                   status: { id == .microphone ? .authorized : .notGranted }, request: { Issue.record("Unexpected prompt") }, openSettings: {})
         })
         var presentations = 0; center.presentManagement = { presentations += 1 }
-        let store = PluginStore(directory: root, permissions: center, ordinaryHotKeyDriver: .init(register: { _, _ in {} }),
-                                dictationFactory: { d.controller(preferencesURL: $0) })
-        try store.installManifest(m)
-        let c = store.doubaoDictation(for: m.id)
+        let speech = SpeechFeature(factory: { d.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: root,
+            permissions: center,
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
+        let c = speech.controller(in: store)
         #expect(d.sessions.isEmpty && d.targetCaptures == 0 && d.copies.isEmpty)
-        try store.performDictationAction(.toggleDoubaoDictation, pluginID: m.id)
+        try speech.perform(.toggleDoubaoDictation, in: store)
         try await wait { c.phase == .listening }; d.sessions[0].onTranscript?("面板开始")
-        try store.performDictationAction(.toggleDoubaoDictation, pluginID: m.id)
+        try speech.perform(.toggleDoubaoDictation, in: store)
         try await wait { c.phase == .idle }
         #expect(d.targetCaptures == 0 && d.copies == [d.sessions[0].finalText] && c.notice.contains("已复制"))
         #expect(center.pendingRequest == nil && presentations == 0)
     }
 
-    @Test @MainActor func installDisableUpgradeAndUninstallAreLazyAndKeepUserBindings() async throws {
+    @Test @MainActor func featureLifecycleIsLazyAndKeepsUserBindingsAcrossDisableAndQuit() async throws {
         let root = temporary()
         defer { try? FileManager.default.removeItem(at: root) }
         let dependencies = Dependencies()
         let center = permissionCenter()
-        let store = PluginStore(directory: root, permissions: center,
-                                dictationFactory: { dependencies.controller(preferencesURL: $0) })
-        let manifest = try pluginManifest()
-        try store.installManifest(manifest)
+        let speech = SpeechFeature(factory: { dependencies.controller(preferencesURL: $0) })
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([speech]),
+            directory: root,
+            permissions: center,
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
         #expect(dependencies.sessions.isEmpty)
-        #expect(store.installed[0].commands.count == 3)
-        #expect(Set(store.installed[0].commands.compactMap { $0.hotKey?.identity }).count == 3)
-        let controller = store.doubaoDictation(for: manifest.id)
+        #expect(store.commands(for: .speech).count == 2)
+        let controller = speech.controller(in: store)
         var settings = controller.preferences
         settings.maximumSeconds = 60
         try controller.savePreferences(settings)
         await controller.history.record(id: UUID(), text: "历史记录")
-        let command = store.installed[0].commands[0]
-        try store.performDictationAction(.toggleDoubaoDictation, pluginID: manifest.id)
+        let command = try #require(store.commands(for: .speech).first)
+        try speech.perform(.toggleDoubaoDictation, in: store)
         try await wait { controller.phase == .listening }
-        store.setEnabled(false, pluginID: manifest.id)
+        store.setEnabled(.speech, false)
         #expect(controller.phase == .idle)
         #expect(dependencies.sessions[0].cancelled > 0)
         #expect(dependencies.microphones[0].stopped > 0)
-        store.setEnabled(true, pluginID: manifest.id)
+        store.setEnabled(.speech, true)
         var edited = command; edited.hotKey = nil
-        try store.saveCommand(edited, pluginID: manifest.id)
-        try store.installManifest(manifest)
-        #expect(store.installed[0].commands.first(where: { $0.id == edited.id })?.hotKey == nil)
-        #expect(store.doubaoDictation(for: manifest.id).preferences.maximumSeconds == 60)
+        try store.updateCommand(edited)
+        #expect(store.commands(for: .speech).first(where: { $0.id == edited.id })?.hotKey == nil)
+        #expect(speech.controller(in: store).preferences.maximumSeconds == 60)
         #expect(controller.history.entries.map(\.preview) == ["历史记录"])
-        try store.performDictationAction(.toggleDoubaoDictation, pluginID: manifest.id)
+        try speech.perform(.toggleDoubaoDictation, in: store)
         try await wait { controller.phase == .listening }
         #expect(await store.prepareForQuit())
         #expect(controller.phase == .idle)
-        #expect(throws: PluginError.self) { try store.performDictationAction(.toggleDoubaoDictation, pluginID: manifest.id) }
-        store.uninstall(manifest.id)
-        #expect(store.installed.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(manifest.id + ".json").path))
-        let prefs = root.appendingPathComponent("Preferences/" + manifest.id + ".dictation.json")
-        #expect(!FileManager.default.fileExists(atPath: prefs.path))
-        await controller.history.record(id: UUID(), text: "过期结果")
-        #expect(!FileManager.default.fileExists(atPath: DictationHistory.directory(for: prefs).path))
+        #expect(throws: PluginError.self) { try speech.perform(.toggleDoubaoDictation, in: store) }
     }
 
     @Test @MainActor func tenCancelCyclesReleaseEachSessionAndMicrophone() async throws {
@@ -919,110 +859,6 @@ import UntitledPluginSDK
         }
         hud.close()
         #expect(!window.isVisible && !stage.isAnimating)
-    }
-
-    @Test @MainActor func twoZIPStylesUpdateTheSameRunningHostAndRejectInvalidUpdates() async throws {
-        _ = NSApplication.shared
-        let root = temporary(), source = root.appendingPathComponent("zip-source"), state = root.appendingPathComponent("installed")
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let bytes = try Data(contentsOf: manifestURL)
-        let original = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        let name = DictationHUDStyle.name
-        let styles = try #require(original["styles"] as? [String: [String: Any]])
-        let baseline = try #require(styles[name])
-        func zip(_ version: String, _ config: [String: Any]?, minimum: String = HostInfo.version) throws -> URL {
-            var manifest = original
-            manifest["version"] = version
-            manifest["minimumHostVersion"] = minimum
-            manifest["styles"] = config.map { [name: $0] }
-            try JSONSerialization.data(withJSONObject: manifest).write(to: source.appendingPathComponent("manifest.json"))
-            let archive = root.appendingPathComponent(UUID().uuidString + ".zip")
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-            process.currentDirectoryURL = source
-            process.arguments = ["-q", archive.path, "manifest.json"]
-            try process.run(); process.waitUntilExit()
-            try #require(process.terminationStatus == 0)
-            return archive
-        }
-        let dependencies = Dependencies(), keys = EscapeKeys()
-        let host = PluginStore(directory: state, permissions: permissionCenter(), ordinaryHotKeyDriver: keys.driver,
-                               dictationFactory: { dependencies.controller(preferencesURL: $0, showsHUD: true) })
-        let pluginID = DoubaoDictationController.pluginID
-        await host.importPackage(try zip("900.0.1", baseline))
-        try #require(host.installed.first?.manifest.version == "900.0.1")
-        let command = PluginCommand(action: .toggleDoubaoDictation)
-        try host.saveCommand(command, pluginID: pluginID)
-        let activeController = host.doubaoDictation(for: pluginID)
-        defer { activeController.cancel() }
-        func openHUD() async throws -> DictationHUDStage {
-            await host.execute(command, pluginID: pluginID)
-            try await wait { activeController.phase == .listening }
-            let panel = try #require(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "doubao.dictation.hud" })
-            #expect(!panel.canBecomeKey && panel.ignoresMouseEvents)
-            return try #require(panel.contentView as? DictationHUDStage)
-        }
-        func renderCaption(in stage: DictationHUDStage) throws -> (width: CGFloat, greenMinusRed: CGFloat) {
-            stage.configure(reduceMotion: true, solid: false)
-            let session = try #require(dependencies.sessions.last)
-            session.onTranscript?(String(repeating: "不过这一次只显示一行字幕。", count: 24))
-            #expect(stage.openness == 1 && stage.wave == nil && stage.liquid.elapsed == 0 && !stage.isAnimating)
-            let liquid = stage.liquid, bounds = liquid.bounds
-            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-            let context = try #require(CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height), bitsPerComponent: 8,
-                                                 bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-            liquid.draw(bounds)
-            let pixels = NSBitmapImageRep(cgImage: try #require(context.makeImage()))
-            let point = try #require(pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-            try #require(point.alphaComponent > 0.02)
-            return (bounds.width, point.greenComponent - point.redComponent)
-        }
-        let first = try await openHUD()
-        #expect(first.plate?.bounds.size == first.style.compact && first.wave != nil)
-        let old = try renderCaption(in: first)
-        #expect(old.width == 296)
-
-        let record = state.appendingPathComponent(pluginID + ".json"), before = try Data(contentsOf: record)
-        let invalidStyles: [[String: Any]] = [
-            ["version": 2], ["version": 1, "maximumWidth": 1000], ["version": 1, "poolColors": ["#oops"]],
-            ["version": 1, "compactHeight": 48, "expandedHeight": 49], ["version": 1, "unexpected": 13],
-        ]
-        for invalid in invalidStyles {
-            host.errorMessage = nil
-            await host.importPackage(try zip("900.0.2", invalid))
-            #expect(host.errorMessage?.contains("安装失败") == true)
-        }
-        host.errorMessage = nil
-        await host.importPackage(try zip("900.0.2", baseline, minimum: "0.13.50"))
-        #expect(host.errorMessage?.contains("安装失败") == true)
-        let afterInvalid = try Data(contentsOf: record)
-        #expect(activeController.isBusy && afterInvalid == before)
-
-        let alternative: [String: Any] = ["version": 1, "compactWidth": 102, "compactHeight": 42, "maximumWidth": 332,
-                                         "expandedHeight": 56, "openingMilliseconds": 460, "driftSpeed": 0.7,
-                                         "poolColors": Array(repeating: "#00DD00", count: 5)]
-        await host.importPackage(try zip("900.0.2", alternative))
-        #expect(host.installed.first?.manifest.version == "900.0.2" && host.installed.first?.commands.contains(command) == true)
-        #expect(!activeController.isBusy && first.window == nil && !first.isAnimating)
-        let second = try await openHUD()
-        #expect(second.plate?.bounds.size == CGSize(width: 102, height: 42) && second.wave != nil)
-        #expect(second.style.openingDuration == 0.46 && second.style.driftSpeed == 0.7)
-        let new = try renderCaption(in: second)
-        #expect(new.width == 332 && new.greenMinusRed > old.greenMinusRed + 0.20)
-        second.configure(reduceMotion: true, solid: true)
-        #expect(second.liquid.isHidden && !second.isAnimating)
-
-        // An older manifest needs no style at all. A style rollback can be
-        // packaged as a newer version without changing commands or the host.
-        await host.importPackage(try zip("900.0.3", nil, minimum: "0.13.50"))
-        #expect(host.installed.first?.commands.contains(command) == true)
-        #expect(activeController.hudStyle() == .defaults)
-        #expect(!activeController.isBusy && second.window == nil && !second.isAnimating)
-        #expect(dependencies.target.writes.isEmpty && dependencies.copies.isEmpty)
     }
 
     @Test(arguments: [false, true]) @MainActor func syntheticPCMAnimatesActualPixelsEvenWhileASRIsBlocked(connecting: Bool) async throws {
@@ -1260,21 +1096,13 @@ import UntitledPluginSDK
         }
     }
 
-    @Test @MainActor func nativeCapabilityRequiresCorrectHostAndPermissionDeclarations() throws {
-        let data = try Data(contentsOf: manifestURL)
-        let manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
-        try manifest.validate()
-        try PluginComposition.makeUIRegistry().validate(manifest)
-        try permissionCenter().validate(manifest)
-        #expect(manifest.permissions?.first { $0.id == .accessibility }?.isOptional == true)
-        #expect(manifest.permissions?.first { $0.id == .microphone }?.isOptional == false)
-        #expect(!ActionKind.toggleDoubaoDictation.isScreenshotAction)
-        #expect(!ActionKind.holdDoubaoDictation.isScreenshotAction)
-        #expect(!ActionKind.cancelDoubaoDictation.isScreenshotAction)
-        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        old["minimumHostVersion"] = "0.9.7"
-        let oldData = try JSONSerialization.data(withJSONObject: old)
-        #expect(throws: PluginError.self) { try JSONDecoder().decode(PluginManifest.self, from: oldData).validate() }
+    @Test @MainActor func speechFeatureActionsAndPermissionsAreDisjointFromCapture() {
+        let speech = SpeechFeature()
+        #expect(speech.featureID == .speech)
+        #expect(FeatureID.speech.requiredPermissions == [.microphone, .accessibility])
+        #expect(!CapturePluginActions.all.contains(.toggleDoubaoDictation))
+        #expect(!CapturePluginActions.all.contains(.holdDoubaoDictation))
+        #expect(!CapturePluginActions.all.contains(.cancelDoubaoDictation))
     }
 
     @Test @MainActor func providerSelectionSurvivesRestartAndAppliesOnlyToTheNextRecording() async throws {
@@ -1383,13 +1211,6 @@ import UntitledPluginSDK
         #expect(try Data(contentsOf: file) == original)
     }
 
-    private var manifestURL: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Plugins/doubao-speech-input/manifest.json")
-    }
-    private func pluginManifest() throws -> PluginManifest {
-        try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: manifestURL))
-    }
     @MainActor private func wait(_ condition: () -> Bool) async throws {
         for _ in 0..<250 {
             if condition() { return }

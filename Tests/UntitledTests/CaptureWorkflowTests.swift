@@ -1,144 +1,82 @@
 import AppKit
 import Carbon
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @Suite(.serialized)
 struct CaptureWorkflowTests {
-    private func manifest() throws -> PluginManifest {
-        try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: URL(fileURLWithPath: "Plugins/screenshot/manifest.json")))
-    }
     @Test @MainActor func deniedNewRecordingDoesNotConstructScreenshotController() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let manifest = try manifest()
-        let drivers = (manifest.permissions ?? []).map { permission in
-            HostPermissionDriver(descriptor: .init(id: permission.id, title: "测试", summary: "测试", symbol: "lock"),
+        let drivers = FeatureID.screenshot.requiredPermissions.map { permission in
+            HostPermissionDriver(descriptor: .init(id: permission, title: "测试", summary: "测试", symbol: "lock"),
                                  status: { .notGranted }, request: {}, openSettings: {})
         }
         var constructions = 0
-        let store = PluginStore(directory: folder, permissions: HostPermissionCenter(drivers: drivers),
-                                ordinaryHotKeyDriver: .init(register: { _, _ in {} }), captureFactory: { directory in
-            constructions += 1
-            return ScreenshotController(directory: directory)
-        })
-        try store.installManifest(manifest)
+        let capture = CaptureFeature(
+            directory: folder.appendingPathComponent("Images"),
+            usesLiveHistory: false,
+            usesLiveMouseRouting: false,
+            factory: { directory in
+                constructions += 1
+                return ScreenshotController(directory: directory)
+            }
+        )
+        let store = AppModules.makeStore(
+            modules: AppModules(capture: capture, sharing: PeripheralSharingFeature(isolated: true)),
+            directory: folder.appendingPathComponent("App"),
+            permissions: HostPermissionCenter(drivers: drivers),
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
         await #expect(throws: HostPermissionError.self) {
-            try await store.performScreenshot(.captureRecording, pluginID: manifest.id)
+            try await capture.perform(.captureRecording, in: store)
         }
-        #expect(constructions == 0 && store.permissions.pendingRequest?.pluginID == manifest.id)
+        #expect(constructions == 0 && store.permissions.pendingRequest?.featureID == .screenshot)
     }
 
-    @Test func onlyThreeDefaultsAreInstalledAndConflictsAreNotStolen() throws {
-        let manifest = try manifest()
-        try manifest.validate()
-        var plugin = InstalledPlugin(manifest: manifest, commands: [])
-        let conflicts = plugin.initializeDefaultCommands(occupiedHotKeys: ["18:4096"])
-        #expect(conflicts == ["区域截图"])
-        let expected: [ActionKind: String] = [.pinSelection: "19:4096", .restorePin: "20:4096"]
-        #expect(plugin.commands.count == 3)
-        #expect(plugin.commands.first { $0.action == .captureRegion }?.hotKey == nil)
-        for (action, identity) in expected { #expect(plugin.commands.first { $0.action == action }?.hotKey?.identity == identity) }
-    }
     @Test @MainActor func captureUsesSharedGlobalRegistrationAndKeepsKeyboardPinLocal() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureRouting-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let screenshot = try manifest()
-        let drivers = (screenshot.permissions ?? []).map { permission in
-            HostPermissionDriver(descriptor: .init(id: permission.id, title: "Test", summary: "Test", symbol: "lock"),
+        let drivers = FeatureID.screenshot.requiredPermissions.map { permission in
+            HostPermissionDriver(descriptor: .init(id: permission, title: "Test", summary: "Test", symbol: "lock"),
                                  status: { .notGranted }, request: {}, openSettings: {})
         }
         var registrations: [String: Bool] = [:]
-        let store = PluginStore(directory: folder, captureDirectory: folder.appendingPathComponent("Capture"),
-                                permissions: HostPermissionCenter(drivers: drivers), ordinaryHotKeyDriver: .init(register: { key, exclusive, _ in
-            registrations[key.identity] = exclusive
-            return { _ = registrations.removeValue(forKey: key.identity) }
-        }))
-        try store.installManifest(screenshot)
-        #expect(registrations == ["18:4096": false, "20:4096": false])
-        #expect(store.matchesSelectionPinShortcut(keyCode: 19, modifiers: UInt32(controlKey), pluginID: screenshot.id))
+        let capture = CaptureFeature(
+            directory: folder.appendingPathComponent("Capture"),
+            usesLiveHistory: false,
+            usesLiveMouseRouting: false
+        )
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([capture]),
+            directory: folder,
+            permissions: HostPermissionCenter(drivers: drivers),
+            ordinaryHotKeyDriver: .init(register: { key, exclusive, _ in
+                registrations[key.identity] = exclusive
+                return { _ = registrations.removeValue(forKey: key.identity) }
+            })
+        )
+        let regionKey = try #require(store.commands(for: .screenshot).first { $0.action == .captureRegion }?.hotKey)
+        let restoreKey = try #require(store.commands(for: .screenshot).first { $0.action == .restorePin }?.hotKey)
+        let originalPinKey = try #require(store.commands(for: .screenshot).first { $0.action == .pinSelection }?.hotKey)
+        let originalPinKeyCode = try #require(originalPinKey.keyCode)
+        #expect(registrations == [regionKey.identity: false, restoreKey.identity: false])
+        #expect(store.matchesWindowShortcut(keyCode: originalPinKeyCode, modifiers: originalPinKey.modifiers, action: .pinSelection, feature: .screenshot))
 
-        var pin = try #require(store.installed.first?.commands.first { $0.action == .pinSelection })
+        var pin = try #require(store.commands(for: .screenshot).first { $0.action == .pinSelection })
         pin.hotKey = HotKey(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), key: "P")
-        try store.saveCommand(pin, pluginID: screenshot.id)
-        #expect(!store.matchesSelectionPinShortcut(keyCode: 19, modifiers: UInt32(controlKey), pluginID: screenshot.id))
-        #expect(store.matchesSelectionPinShortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), pluginID: screenshot.id))
-        #expect(registrations == ["18:4096": false, "20:4096": false])
+        try store.updateCommand(pin)
+        #expect(!store.matchesWindowShortcut(keyCode: originalPinKeyCode, modifiers: originalPinKey.modifiers, action: .pinSelection, feature: .screenshot))
+        #expect(store.matchesWindowShortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), action: .pinSelection, feature: .screenshot))
+        #expect(registrations == [regionKey.identity: false, restoreKey.identity: false])
         store.setHotKeysPaused(true)
         #expect(registrations.isEmpty)
-        #expect(!store.matchesSelectionPinShortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), pluginID: screenshot.id))
-    }
-    @Test func upgradingPreservesCustomClearedDisabledAndDeletedDefaults() throws {
-        var legacy = PluginCommand(action: .captureRegion, hotKey: HotKey(keyCode: 15, modifiers: UInt32(cmdKey), key: "R"), isEnabled: false)
-        legacy.target = ""
-        var plugin = InstalledPlugin(manifest: try manifest(), commands: [legacy])
-        #expect(plugin.initializeDefaultCommands().isEmpty)
-        #expect(plugin.commands.first?.id == legacy.id)
-        #expect(plugin.commands.first?.hotKey == legacy.hotKey)
-        #expect(plugin.commands.first?.isEnabled == false)
-        let pinIndex = try #require(plugin.commands.firstIndex { $0.action == .pinSelection })
-        plugin.commands[pinIndex].hotKey = nil
-        plugin.commands.removeAll { $0.action == .restorePin }
-        let saved = plugin.commands
-        _ = plugin.initializeDefaultCommands()
-        #expect(plugin.commands == saved)
-        let decoded = try JSONDecoder().decode(InstalledPlugin.self, from: JSONEncoder().encode(plugin))
-        #expect(decoded == plugin)
-        #expect(plugin.initializeDefaultCommands(restoring: true).isEmpty)
-        #expect(plugin.commands.count == 3)
-        #expect(plugin.commands.first { $0.action == .captureRegion }?.hotKey?.identity == "18:4096")
-    }
-    @Test func restoringSwappedDefaultsDoesNotReportFalseConflicts() throws {
-        var plugin = InstalledPlugin(manifest: try manifest(), commands: [])
-        plugin.initializeDefaultCommands()
-        let first = plugin.commands[0].hotKey
-        plugin.commands[0].hotKey = plugin.commands[1].hotKey
-        plugin.commands[1].hotKey = first
-        #expect(plugin.initializeDefaultCommands(restoring: true).isEmpty)
-        #expect(Set(plugin.commands.compactMap { $0.hotKey?.identity }).count == 3)
-    }
-    @Test @MainActor func upgradingOldScreenshotActionsKeepsTheThreeBindingsAndDropsOnlyRetiredCommands() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ShortcutUpgrade-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let updated = try manifest()
-        let legacyActions: [ActionKind] = [.captureRegion, .pinClipboard, .restorePin, .captureDelayed, .cyclePinGroup]
-        let legacyTemplates = zip(["region", "pin", "restore-pin", "delayed", "cycle-group"], legacyActions).map { id, action in
-            CommandTemplate(id: id, title: CapturePluginActions.presentation[action]?.title ?? action.rawValue, action: action)
-        }
-        let legacy = PluginManifest(schemaVersion: 2, id: updated.id, name: updated.name, version: "1.9.5",
-                                    summary: updated.summary, author: updated.author, repository: updated.repository,
-                                    minimumHostVersion: "0.13.5", actions: legacyActions, templates: legacyTemplates,
-                                    ui: .init(slots: ["content": [.component("commands", "host.commands")]]),
-                                    permissions: updated.permissions)
-        let store = PluginStore(directory: folder, captureDirectory: folder.appendingPathComponent("Capture"),
-                                ordinaryHotKeyDriver: .init(register: { _, _ in {} }))
-        try store.installManifest(legacy)
-        let other = try JSONDecoder().decode(PluginManifest.self,
-            from: Data(contentsOf: URL(fileURLWithPath: "Plugins/global-shortcuts/manifest.json")))
-        try store.installManifest(other)
-        let otherBefore = try Data(contentsOf: folder.appendingPathComponent(other.id + ".json"))
-        let region = PluginCommand(action: .captureRegion, hotKey: HotKey(keyCode: 15, modifiers: UInt32(cmdKey), key: "R"),
-                                   isEnabled: false, templateID: "region")
-        let pin = PluginCommand(action: .pinClipboard, hotKey: nil, templateID: "pin")
-        for command in [region, pin, PluginCommand(action: .captureDelayed), PluginCommand(action: .cyclePinGroup)] {
-            try store.saveCommand(command, pluginID: updated.id)
-        }
-        try store.installManifest(updated)
-        let config = try #require(store.installed.first { $0.id == updated.id })
-        #expect(config.commands.map(\.action) == [.captureRegion, .pinSelection, .restorePin])
-        #expect(config.commands[0] == region)
-        #expect(config.commands[1].id == pin.id && config.commands[1].hotKey == nil)
-        #expect(config.commands[2].hotKey?.identity == "20:4096")
-        #expect(throws: PluginError.self) { try store.saveCommand(PluginCommand(action: .captureWindow), pluginID: updated.id) }
-        #expect(throws: PluginError.self) {
-            try store.saveCommand(PluginCommand(action: .pinSelection, templateID: "pin"), pluginID: updated.id)
-        }
-        #expect(try Data(contentsOf: folder.appendingPathComponent(other.id + ".json")) == otherBefore)
+        #expect(!store.matchesWindowShortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), action: .pinSelection, feature: .screenshot))
     }
     @Test @MainActor func localBindingsAreScopedAndClearedBindingsPersist() throws {
         let name = "CaptureShortcutsTest-" + UUID().uuidString

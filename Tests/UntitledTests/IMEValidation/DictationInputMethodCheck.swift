@@ -1,6 +1,6 @@
 import AppKit
-import UntitledPluginSDK
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledFeatureSpeech
 import Carbon
 #if SWIFT_PACKAGE
 import DictationIMEKit
