@@ -42,6 +42,6 @@ if [[ ! -f "$webp_prefix/lib/libwebpmux.a" ]]; then
 fi
 mkdir -p "$(dirname "$output")"
 xcrun --sdk macosx clang -isysroot "$sdk" -arch "$arch" -O2 -mmacosx-version-min=14.0 -I "$webp_prefix/include" \
-    "$project_root/Plugins/screenshot/Tools/WebPEncoder/main.c" \
+    "$project_root/Features/Screenshot/Tools/WebPEncoder/main.c" \
     "$webp_prefix/lib/libwebpmux.a" "$webp_prefix/lib/libwebp.a" "$webp_prefix/lib/libsharpyuv.a" \
     -framework CoreFoundation -framework CoreGraphics -framework ImageIO -o "$output"

@@ -3,11 +3,11 @@ import AppKit
 import Foundation
 import Network
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @MainActor final class SharingTestClock {
@@ -220,41 +220,54 @@ import UntitledPluginSDK
         mailbox.push(Data(count: 32769))
         #expect(mailbox.drain().isEmpty)
     }
-    @Test @MainActor func pluginIsDeclarativeAndInstallationDoesNotStartSharing() throws {
-        let manifest = try manifest()
-        try manifest.validate()
-        let registry = PluginComposition.makeUIRegistry()
-        try registry.validate(manifest)
+    @Test @MainActor func featureRegistrationDoesNotStartSharing() throws {
         let directory = temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = PluginStore(directory: directory)
-        try store.installManifest(manifest)
-        let controller = store.peripheralSharing(for: manifest.id)
+        let sharing = PeripheralSharingFeature(isolated: true)
+        let store = AppModules.makeStore(
+            modules: AppModules(
+                capture: CaptureFeature(directory: directory, usesLiveHistory: false, usesLiveMouseRouting: false),
+                sharing: sharing
+            ),
+            directory: directory,
+            permissions: HostPermissionCenter(drivers: []),
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
+        let controller = sharing.controller(in: store)
         #expect(!controller.isRunning && !controller.keyboardMouseEnabled)
         #expect(!controller.microphoneOffered && !controller.wantsRemoteMicrophone)
         #expect(controller.transport.port == nil)
-        #expect(!ActionKind.sharePeripherals.isScreenshotAction)
-        #expect(!ActionKind.switchPeripheralControl.isScreenshotAction)
-        #expect(!ActionKind.stopPeripheralSharing.isScreenshotAction)
-        #expect(manifest.permissions?.map(\.id) == [.accessibility, .inputMonitoring, .microphone])
+        #expect(!CapturePluginActions.all.contains(.sharePeripherals))
+        #expect(!CapturePluginActions.all.contains(.switchPeripheralControl))
+        #expect(!CapturePluginActions.all.contains(.stopPeripheralSharing))
+        #expect(FeatureID.peripheralSharing.requiredPermissions == [.accessibility, .microphone])
     }
-    @Test @MainActor func disablingAndUninstallingReleaseServices() throws {
-        let manifest = try manifest(), directory = temporary()
+    @Test @MainActor func disablingReleasesServices() async throws {
+        let directory = temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = PluginStore(directory: directory)
-        try store.installManifest(manifest)
-        let controller = store.peripheralSharing(for: manifest.id)
+        let sharing = PeripheralSharingFeature(isolated: true)
+        let store = AppModules.makeStore(
+            modules: AppModules(
+                capture: CaptureFeature(directory: directory, usesLiveHistory: false, usesLiveMouseRouting: false),
+                sharing: sharing
+            ),
+            directory: directory,
+            permissions: HostPermissionCenter(drivers: []),
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
+        store.setEnabled(.peripheralSharing, true)
+        let controller = sharing.controller(in: store)
         try controller.start(key: SharingPairingKey.generate(), localOnly: true)
         controller.setMicrophoneOffered(true)
         #expect(controller.isRunning)
-        store.setEnabled(false, pluginID: manifest.id)
+        store.setEnabled(.peripheralSharing, false)
         #expect(!controller.isRunning && !controller.microphoneOffered)
         #expect(controller.transport.port == nil && controller.control == .local)
         #expect(throws: PluginError.self) { try controller.start(key: SharingPairingKey.generate(), localOnly: true) }
-        store.setEnabled(true, pluginID: manifest.id)
+        store.setEnabled(.peripheralSharing, true)
         #expect(!controller.isRunning) // re-enabling never resumes a privileged session
         try controller.start(key: SharingPairingKey.generate(), localOnly: true)
-        store.uninstall(manifest.id)
+        #expect(await store.prepareForQuit())
         #expect(!controller.isRunning && controller.transport.port == nil)
     }
     @Test @MainActor func missingPermissionCannotStartInputCapture() throws {
@@ -569,9 +582,6 @@ import UntitledPluginSDK
             try? await Task.sleep(for: .milliseconds(20))
         }
         return predicate()
-    }
-    private func manifest() throws -> PluginManifest {
-        try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: URL(fileURLWithPath: "Plugins/peripheral-sharing/manifest.json")))
     }
     private func temporary() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("sharing-tests-\(UUID().uuidString)", isDirectory: true) }
 }

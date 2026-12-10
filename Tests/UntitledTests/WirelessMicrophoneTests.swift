@@ -2,9 +2,9 @@ import CoreBluetooth
 import Foundation
 import Testing
 
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginSharing
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureSharing
 @testable import UntitledComposition
 
 @Suite(.serialized) struct WirelessMicrophoneTests {
@@ -170,7 +170,7 @@ import UntitledPluginSDK
         input.emit([.back])
         #expect(output.actions == [.mute, .playPause])
 
-        let path = fixture.store.pluginPreferencesDirectory.appendingPathComponent(fixture.manifest.id + ".remote-controls.json")
+        let path = fixture.store.preferencesDirectory.appendingPathComponent(FeatureID.wirelessMic.rawValue + ".remote-controls.json")
         let stored = try JSONDecoder().decode(XiaomiRemotePreferences.self, from: Data(contentsOf: path))
         #expect(stored.mappingEnabled && stored[.back][.tap].action == .mute)
     }
@@ -354,7 +354,7 @@ import UntitledPluginSDK
         #expect(link.writes.isEmpty)
     }
 
-    @Test @MainActor func permissionGateAndPluginDisableCloseTheRemoteStream() throws {
+    @Test @MainActor func permissionGateAndFeatureDisableCloseTheRemoteStream() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         fixture.driver.state = .denied
@@ -363,14 +363,14 @@ import UntitledPluginSDK
         }
         #expect(fixture.link.discoveries == 0)
         #expect(fixture.store.permissions.pendingRequest?.permissions == [.bluetooth])
-        #expect(fixture.store.permissions.pendingRequest?.pluginID == fixture.manifest.id)
+        #expect(fixture.store.permissions.pendingRequest?.featureID == .wirelessMic)
         fixture.driver.state = .authorized
         try fixture.connect()
         fixture.link.emit(.control(Fixture.hold))
         fixture.link.emit(.audio(Fixture.frame))
         #expect(fixture.output.isRunning)
 
-        fixture.store.setEnabled(false, pluginID: fixture.manifest.id)
+        fixture.store.setEnabled(.wirelessMic, false)
         #expect(fixture.controller.connection == .idle)
         #expect(!fixture.output.isRunning)
         #expect(fixture.link.writes.last == XiaomiRemoteVoice.close(stream: 1))
@@ -378,31 +378,8 @@ import UntitledPluginSDK
         fixture.link.emit(.audio(Fixture.frame))
         #expect(fixture.output.starts == 1)
         #expect(fixture.link.stops == 1)
-        fixture.store.setEnabled(true, pluginID: fixture.manifest.id)
+        fixture.store.setEnabled(.wirelessMic, true)
         #expect(fixture.link.discoveries == 1)
-    }
-
-    @Test @MainActor func upgradeKeepsTheIdentityAndRequiresNewBluetoothDeclaration() throws {
-        let fixture = try Fixture(installLegacy: true)
-        defer { fixture.cleanup() }
-        #expect(fixture.store.installed.first?.manifest.version == "1.0.0")
-        #expect(throws: PluginError.self) { try fixture.controller.discover() }
-        #expect(fixture.link.discoveries == 0)
-        let command = PluginCommand(action: .shareWirelessMicrophone)
-        try fixture.store.saveCommand(command, pluginID: fixture.manifest.id)
-
-        try fixture.store.installManifest(fixture.manifest)
-        let upgraded = try #require(fixture.store.installed.first)
-        #expect(upgraded.manifest.id == "com.untitled.wireless-microphone")
-        #expect(upgraded.manifest.version == fixture.manifest.version)
-        #expect(upgraded.commands.contains(command))
-        #expect(upgraded.commands.filter { $0.action == .holdWirelessLocalMic }.count == 1)
-        #expect(upgraded.manifest.permissions?.map(\.id) == [.bluetooth, .inputMonitoring, .accessibility, .microphone])
-        #expect(upgraded.manifest.permissions?.dropFirst().allSatisfy(\.isOptional) == true)
-        #expect(fixture.link.discoveries == 0)
-        try fixture.connect()
-        fixture.store.uninstall(fixture.manifest.id)
-        #expect(fixture.store.installed.isEmpty && fixture.controller.connection == .idle)
     }
 
     @Test @MainActor func voiceOnlyInputOpensOnPressIgnoresOtherKeysAndCountsRealPCM() async throws {
@@ -516,40 +493,33 @@ import UntitledPluginSDK
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let device = XiaomiVoiceRemote(id: UUID(), name: "Xiaomi Bluetooth Remote 2 Pro")
-        let manifest: PluginManifest
         let link = TestLink()
         let output = TestAudio()
         let driver = TestPermissions()
-        let store: PluginStore
+        let store: AppStore
         let controller: WirelessMicrophoneController
-        let runtime: WirelessMicrophonePluginRuntime
+        let runtime: WirelessMicrophoneFeature
         let remoteInput = TestRemoteInput()
         let remoteKeys = TestRemoteKeys()
 
-        init(installLegacy: Bool = false) throws {
-            let data = try Data(contentsOf: URL(fileURLWithPath: "Plugins/wireless-microphone/manifest.json"))
-            manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
+        init() throws {
             let link = self.link, output = self.output
             let input = remoteInput, keys = remoteKeys
-            store = PluginStore(directory: directory, permissions: driver.center(), wirelessMicrophoneFactory: {
+            let feature = WirelessMicrophoneFeature(factory: {
                 WirelessMicrophoneController(link: link, output: output, controls: .init(input: input, output: keys))
             })
-            if installLegacy {
-                var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-                old["version"] = "1.0.0"
-                old["actions"] = ["shareWirelessMicrophone"]
-                old["templates"] = []
-                old["minimumHostVersion"] = "0.13.51"
-                old["permissions"] = [["id": "system.microphone", "reason": "Legacy microphone"]]
-                try store.installManifest(JSONDecoder().decode(PluginManifest.self, from: JSONSerialization.data(withJSONObject: old)))
-            } else {
-                try store.installManifest(manifest)
-            }
-            runtime = try #require(store.runtime.owner(of: .shareWirelessMicrophone) as? WirelessMicrophonePluginRuntime)
-            controller = runtime.controller(for: manifest.id, in: store)
+            store = AppStore(
+                runtime: FeatureRuntimeRegistry([feature]),
+                directory: directory,
+                permissions: driver.center(),
+                ordinaryHotKeyDriver: .init { _, _ in {} }
+            )
+            store.setEnabled(.wirelessMic, true)
+            runtime = feature
+            controller = feature.controller(in: store)
         }
 
-        func toggle() throws { try runtime.toggle(pluginID: manifest.id, in: store) }
+        func toggle() throws { try runtime.toggle(in: store) }
 
         func connect() throws {
             try toggle()

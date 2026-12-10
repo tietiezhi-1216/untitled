@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @Suite(.serialized) struct SharingLayoutTests {
@@ -116,11 +116,7 @@ import UntitledPluginSDK
         try SharingMessage(kind: .end, returnPosition: .init(x: 0, y: 0.6)).validate()
     }
     @Test func basicInterfaceHasNoDuplicateToolbarOrEdgeSwitch() throws {
-        let manifest = try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: URL(fileURLWithPath: "Plugins/peripheral-sharing/manifest.json")))
-        let ui = try #require(manifest.ui)
-        #expect(ui.items(in: .toolbarLeading).isEmpty && ui.items(in: .toolbarTrailing).isEmpty)
-        #expect(ui.items(in: .menuBar).contains { $0.command == "sharing.stop" })
-        let source = try String(contentsOfFile: "Plugins/peripheral-sharing/Sources/SharingPluginView.swift", encoding: .utf8)
+        let source = try String(contentsOfFile: "Features/PeripheralSharing/Sources/SharingPluginView.swift", encoding: .utf8)
         #expect(!source.contains("边缘穿越") && !source.contains("edgeSwitching"))
         #expect(!source.contains("键盘与鼠标") && !source.contains("返回本机") && !source.contains("麦克风"))
         #expect(source.components(separatedBy: "Toggle(").count - 1 == 1)
@@ -155,7 +151,8 @@ import UntitledPluginSDK
         settings.set("left", forKey: "sharing.edge")
         settings.set(try JSONEncoder().encode(SharingScreenPixels(width: 1920, height: 1080)), forKey: "sharing.peerPixels")
         defer { settings.removePersistentDomain(forName: domain); try? FileManager.default.removeItem(at: directory) }
-        let controller = PeripheralSharingController(defaults: settings, screenPixels: .init(width: 2560, height: 1080)), store = PluginStore(directory: directory)
+        let controller = PeripheralSharingController(defaults: settings, screenPixels: .init(width: 2560, height: 1080))
+        let store = AppStore(runtime: FeatureRuntimeRegistry([]), directory: directory, permissions: HostPermissionCenter(drivers: []), ordinaryHotKeyDriver: .init { _, _ in {} })
         let observation = Bounds()
         let view = SharingPluginView(controller: controller, keyAvailable: { true }).environmentObject(store)
             .padding(20).background(Color(nsColor: .windowBackgroundColor)).coordinateSpace(name: PanelLayout.coordinateSpace)

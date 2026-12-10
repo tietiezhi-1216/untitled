@@ -1,11 +1,11 @@
 import AppKit
 import Carbon
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
-@testable import UntitledPluginCapture
-@testable import UntitledPluginSharing
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledCore
+@testable import UntitledFeatureCapture
+@testable import UntitledFeatureSharing
+@testable import UntitledFeatureSpeech
 @testable import UntitledComposition
 
 @Suite(.serialized) @MainActor
@@ -246,18 +246,15 @@ struct PriorityHotKeyTests {
         #expect(requests == 1)
     }
 
-    @Test func hostGrantDoesNotExpandPluginDeclarationsOrPromptOnLoad() throws {
+    @Test func hostGrantDoesNotExpandFeatureStateOrPromptOnLoad() throws {
         var requests = 0
         let driver = HostPermissionDriver(descriptor: .init(id: .accessibility, title: "AX", summary: "Test", symbol: "lock"),
             status: { .authorized }, request: { requests += 1 }, openSettings: {})
         let permissions = HostPermissionCenter(drivers: [driver])
         #expect(permissions.hasShortcutRoutingAccess())
-        var manifest = manifest()
-        manifest.permissions = []
-        let plugin = InstalledPlugin(manifest: manifest, commands: [])
-        #expect(throws: PluginError.self) { try permissions.require([.accessibility], for: plugin) }
+        #expect(throws: PluginError.self) { try permissions.require([.accessibility], for: .shortcuts, isEnabled: false) }
         permissions.revealShortcutRoutingPermissions()
-        #expect(permissions.pendingRequest?.pluginID == nil)
+        #expect(permissions.pendingRequest?.featureID == nil)
         #expect(permissions.pendingRequest?.source == .hostShortcutRouting)
         #expect(permissions.pendingRequest?.permissions == [.accessibility])
         #expect(requests == 0)
@@ -272,14 +269,20 @@ struct PriorityHotKeyTests {
         let permissions = HostPermissionCenter(drivers: [HostPermissionDriver(
             descriptor: .init(id: .accessibility, title: "AX", summary: "Test", symbol: "lock"),
             status: { .authorized }, request: { Issue.record("Unexpected OS prompt") }, openSettings: {})])
-        let store = PluginStore(directory: directory, permissions: permissions, shortcutDefaults: defaults,
-                                priorityHotKeyDriver: system.driver)
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([]),
+            directory: directory,
+            permissions: permissions,
+            shortcutDefaults: defaults,
+            priorityHotKeyDriver: system.driver,
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
         #expect(!store.priorityHotKeysEnabled && system.starts == 0)
-        try store.installManifest(manifest())
         store.setPriorityHotKeysEnabled(true)
-        let command = PluginCommand(action: .showMainWindow, hotKey: key)
-        try store.saveCommand(command, pluginID: manifest().id)
-        let saved = try Data(contentsOf: directory.appendingPathComponent(manifest().id + ".json"))
+        let command = AppCommand(featureID: .shortcuts, action: .showMainWindow, hotKey: key)
+        try store.addCommand(command)
+        let stateURL = directory.appendingPathComponent("state.json")
+        let saved = try Data(contentsOf: stateURL)
         #expect(store.hotKeyErrors.isEmpty && system.starts == 1)
         store.setHotKeysPaused(true)
         #expect(system.stops == 1)
@@ -287,16 +290,19 @@ struct PriorityHotKeyTests {
         #expect(system.starts == 2)
         defer { HotKeyRecordingSession.setRecording(false) }
         HotKeyRecordingSession.setRecording(true)
+        try await settle()
         #expect(system.stops == 2)
         HotKeyRecordingSession.setRecording(false)
+        try await settle()
         #expect(system.starts == 3)
-        #expect(try Data(contentsOf: directory.appendingPathComponent(manifest().id + ".json")) == saved)
+        #expect(try Data(contentsOf: stateURL) == saved)
         #expect(await store.prepareForQuit())
         #expect(system.stops == 3)
-        #expect(store.installed[0].commands == [command])
+        #expect(store.commands(for: .shortcuts) == [command])
         var lateOpens = 0
         store.showMainWindow = { lateOpens += 1 }
-        await store.execute(command, pluginID: manifest().id)
+        store.run(command)
+        try await settle()
         #expect(lateOpens == 0)
     }
 
@@ -386,7 +392,12 @@ struct PriorityHotKeyTests {
     @Test func tapCreationFailureIsVisibleAndIsolatedStoresDoNotInheritTheOptIn() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PriorityIsolation-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = PluginStore(directory: directory)
+        let store = AppStore(
+            runtime: FeatureRuntimeRegistry([]),
+            directory: directory,
+            permissions: HostPermissionCenter(drivers: []),
+            ordinaryHotKeyDriver: .init { _, _ in {} }
+        )
         #expect(!store.priorityHotKeysEnabled)
         let system = TapSystem()
         system.startFails = true
@@ -512,11 +523,6 @@ struct PriorityHotKeyTests {
         return event
     }
     private func settle() async throws { try await Task.sleep(for: .milliseconds(20)) }
-    private func manifest() -> PluginManifest {
-        PluginManifest(schemaVersion: 1, id: "com.untitled.priority-tests", name: "Test", version: "1.0.0", summary: "Test", author: "Tests",
-            repository: HostInfo.repository, minimumHostVersion: "0.2.0", actions: [.showMainWindow],
-            templates: [CommandTemplate(id: "panel", title: "Panel", action: .showMainWindow)])
-    }
 
     @MainActor private final class TapSystem {
         var starts = 0, stops = 0

@@ -6,10 +6,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		BE6C0A4EB2149B0B44ADEEBF = {
-			isa = PBXBuildFile;
-			fileRef = A776FB06792C15F83B5BCB95;
-		};
 		C51A00000000000000000002 = {
 			isa = PBXBuildFile;
 			fileRef = C51A00000000000000000001;
@@ -67,12 +63,6 @@
 			lastKnownFileType = text.plist.entitlements;
 			path = Untitled.entitlements;
 			sourceTree = "<group>";
-		};
-		A776FB06792C15F83B5BCB95 /* BundledPlugins.json */ = {
-			isa = PBXFileReference;
-			lastKnownFileType = text.json;
-			path = Sources/Untitled/Resources/BundledPlugins.json;
-			sourceTree = SOURCE_ROOT;
 		};
 		C51A00000000000000000001 /* UntitledEntry.swift */ = {
 			isa = PBXFileReference;
@@ -156,7 +146,6 @@
 		A40000000000000000000006 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
-				A776FB06792C15F83B5BCB95,
 				F10000000000000000000002,
 				A20000000000000000000006,
 				A20000000000000000000010,
@@ -180,7 +169,7 @@
 				D1C700000000000000000011,
 			);
 			name = DictationIMEKit;
-			path = Plugins/doubao-speech-input/IME/DictationIMEKit;
+			path = Features/Speech/IME/DictationIMEKit;
 			sourceTree = "<group>";
 		};
 		D1C700000000000000000051 /* UntitledDictationInputMethod */ = {
@@ -189,7 +178,7 @@
 				D1C700000000000000000012,
 			);
 			name = UntitledDictationInputMethod;
-			path = Plugins/doubao-speech-input/IME/Application;
+			path = Features/Speech/IME/Application;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -266,7 +255,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				BE6C0A4EB2149B0B44ADEEBF,
 				F10000000000000000000001,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -399,7 +387,7 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Plugins/doubao-speech-input/IME/Resources/Info.plist;
+				INFOPLIST_FILE = Features/Speech/IME/Resources/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.untitled.app.inputmethod.Dictation;
 				PRODUCT_NAME = UntitledDictationInputMethod;
 				SKIP_INSTALL = YES;
@@ -414,7 +402,7 @@
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Plugins/doubao-speech-input/IME/Resources/Info.plist;
+				INFOPLIST_FILE = Features/Speech/IME/Resources/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.untitled.app.inputmethod.Dictation;
 				PRODUCT_NAME = UntitledDictationInputMethod;
 				SKIP_INSTALL = YES;

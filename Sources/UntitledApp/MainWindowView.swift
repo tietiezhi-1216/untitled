@@ -1,0 +1,263 @@
+import AppKit
+import SwiftUI
+import UntitledCore
+import UntitledFeatureCapture
+import UntitledFeatureProxy
+import UntitledFeatureSharing
+import UntitledFeatureSpeech
+
+enum WorkspaceDestination: Hashable {
+    case feature(FeatureID)
+    case permissions
+    case settings
+}
+
+/// Option C: Calm, focused main window with narrow vertical icon-only rail.
+struct MainWindowView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Binding var selection: WorkspaceDestination
+    let modules: AppModules
+
+    var body: some View {
+        HStack(spacing: 0) {
+            iconRail
+            Divider().opacity(0.45)
+            detailWorkspace
+        }
+        .frame(minWidth: 780, minHeight: 560)
+        .panelTranslucentWindowBackground(reduceTransparency: reduceTransparency)
+        .background {
+            PanelSeamlessWindowChrome().allowsHitTesting(false)
+        }
+        .coordinateSpace(name: PanelLayout.coordinateSpace)
+        .onAppear { [weak store] in
+            guard let store else { return }
+            store.showMainWindow = {
+                openWindow(id: "main")
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            store.permissions.presentManagement = {
+                selection = .permissions
+                openWindow(id: "main")
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            if let requested = store.requestedFeature {
+                selection = .feature(requested)
+                store.requestedFeature = nil
+            }
+        }
+        .onChange(of: store.requestedFeature) { _, feature in
+            if let feature {
+                selection = .feature(feature)
+                store.requestedFeature = nil
+            }
+        }
+        .alert(
+            "操作未完成",
+            isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })
+        ) {
+            Button("好") { store.errorMessage = nil }
+        } message: {
+            Text(store.errorMessage ?? "")
+        }
+    }
+
+    // MARK: - Narrow Icon-Only Rail (Option C)
+
+    private var iconRail: some View {
+        VStack(spacing: 8) {
+            ForEach(FeatureID.allCases) { feature in
+                IconRailItem(
+                    symbol: feature.symbol,
+                    title: feature.title,
+                    isSelected: selection == .feature(feature),
+                    isActive: store.isEnabled(feature)
+                ) {
+                    selection = .feature(feature)
+                }
+            }
+
+            Spacer(minLength: 12)
+
+            Divider()
+                .padding(.horizontal, 14)
+                .opacity(0.5)
+
+            IconRailItem(
+                symbol: "hand.raised",
+                title: "系统权限",
+                isSelected: selection == .permissions,
+                isActive: false,
+                hasAttention: store.permissions.pendingRequest != nil
+            ) {
+                selection = .permissions
+            }
+
+            IconRailItem(
+                symbol: "gearshape",
+                title: "设置",
+                isSelected: selection == .settings,
+                isActive: false
+            ) {
+                selection = .settings
+            }
+        }
+        .padding(.top, 14)
+        .padding(.bottom, 16)
+        .frame(width: PanelLayout.iconRailWidth)
+        .frame(maxHeight: .infinity)
+        .background(.primary.opacity(0.02))
+    }
+
+    // MARK: - Single-Column Focused Workspace
+
+    @ViewBuilder
+    private var detailWorkspace: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            workspaceHeader
+            Divider().opacity(0.35)
+            workspaceContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private var workspaceHeader: some View {
+        HStack(alignment: .center, spacing: 14) {
+            switch selection {
+            case .feature(let feature):
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(feature.title)
+                        .font(.title2.weight(.semibold))
+                    Text(feature.subtitle)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Toggle(
+                    isOn: Binding(
+                        get: { store.isEnabled(feature) },
+                        set: { store.setEnabled(feature, $0) }
+                    )
+                ) {
+                    Text(store.isEnabled(feature) ? "已启用" : "已停用")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .help(store.isEnabled(feature) ? "停用\(feature.title)" : "启用\(feature.title)")
+
+            case .permissions:
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("系统权限")
+                        .font(.title2.weight(.semibold))
+                    Text("集中管理 macOS 系统授权，所有模块按需检查与触发")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    Task { await store.permissions.refreshForDisplay() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .panelGlassButton(circular: true)
+                .help("刷新权限状态")
+
+            case .settings:
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("设置")
+                        .font(.title2.weight(.semibold))
+                    Text("外观、全局快捷键策略与软件更新")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, PanelLayout.contentInset)
+        .padding(.vertical, 18)
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
+        switch selection {
+        case .feature(.screenshot):
+            CaptureFeatureView(feature: modules.capture)
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+        case .feature(.speech):
+            SpeechFeatureView(feature: modules.speech)
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+        case .feature(.peripheralSharing):
+            ScrollView {
+                PeripheralSharingFeatureView(feature: modules.sharing)
+                    .padding(.horizontal, PanelLayout.contentInset)
+                    .padding(.vertical, 16)
+            }
+        case .feature(.wirelessMic):
+            WirelessMicrophoneFeatureView(feature: modules.wirelessMic)
+                .padding(.horizontal, PanelLayout.contentInset)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+        case .feature(.proxy):
+            ScrollView {
+                SingBoxFeatureView(feature: modules.proxy)
+                    .padding(.horizontal, PanelLayout.contentInset)
+                    .padding(.vertical, 16)
+            }
+        case .feature(.shortcuts):
+            ShortcutsWorkspaceView()
+        case .permissions:
+            PermissionsWorkspaceView(permissions: store.permissions)
+        case .settings:
+            SettingsWorkspaceView(permissions: store.permissions)
+        }
+    }
+}
+
+private struct IconRailItem: View {
+    let symbol: String
+    let title: String
+    let isSelected: Bool
+    let isActive: Bool
+    var hasAttention: Bool = false
+    let action: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color(nsColor: .windowBackgroundColor) : .primary.opacity(hovered ? 0.95 : 0.72))
+                    .frame(width: 40, height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(isSelected ? Color.primary : Color.primary.opacity(hovered ? 0.08 : 0))
+                    )
+
+                if hasAttention {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 7, height: 7)
+                        .offset(x: -4, y: 4)
+                } else if isActive && !isSelected {
+                    Circle()
+                        .fill(Color.green.opacity(0.85))
+                        .frame(width: 5, height: 5)
+                        .offset(x: -5, y: 5)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .onHover { hovered = $0 }
+    }
+}

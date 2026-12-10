@@ -1,7 +1,7 @@
 import Foundation
 import Testing
-import UntitledPluginSDK
-@testable import UntitledPluginSpeech
+import UntitledCore
+@testable import UntitledFeatureSpeech
 
 struct WeChatASRTests {
     @Test func secp128r1ECDHCommutesAndValidatesCurvePoints() throws {

@@ -10,5 +10,5 @@ cd "$root"
 swift build --configuration "$configuration" --product UntitledDictationInputMethod
 bin="$(swift build --configuration "$configuration" --show-bin-path)"
 mkdir -p "$out/Contents/MacOS"
-cp Plugins/doubao-speech-input/IME/Resources/Info.plist "$out/Contents/Info.plist"
+cp Features/Speech/IME/Resources/Info.plist "$out/Contents/Info.plist"
 cp "$bin/UntitledDictationInputMethod" "$out/Contents/MacOS/UntitledDictationInputMethod"

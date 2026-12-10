@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import UntitledPluginCapture
+@testable import UntitledFeatureCapture
 
 @Suite(.serialized) @MainActor
 struct CaptureDisplayLayoutTests {

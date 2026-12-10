@@ -1,10 +1,10 @@
 import Foundation
 import Network
 import Testing
-import UntitledPluginSDK
-@testable import UntitledHost
+import UntitledCore
+@testable import UntitledCore
 @testable import UntitledComposition
-@testable import UntitledPluginSingBox
+@testable import UntitledFeatureProxy
 
 @Suite(.serialized) @MainActor
 struct SingBoxTests {
@@ -194,14 +194,10 @@ struct SingBoxTests {
         #expect(settings["wifi"]?.isEmpty == true && !manager.isPending(for: "test.singbox"))
     }
 
-    @Test func singBoxManifestMatchesThePackagedRuntimeAndOptionalDriver() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("Plugins/sing-box/manifest.json"))
-        let manifest = try JSONDecoder().decode(PluginManifest.self, from: data)
-        try manifest.validate()
-        try PluginComposition.makeUIRegistry().validate(manifest)
-        try PluginRuntimeRegistry([SingBoxPluginRuntime()]).validate(manifest)
-        #expect(manifest.permissions?.first?.isOptional == true && manifest.permissions?.first?.id == .systemProxy)
+    @Test @MainActor func singBoxFeatureIdentityAndPermissions() {
+        let feature = SingBoxFeature()
+        #expect(feature.featureID == .proxy)
+        #expect(FeatureID.proxy.requiredPermissions == [.systemProxy])
     }
 
     @Test func localDelayResponseRequiresTheExpectedPathAndBearerHeader() async throws {
