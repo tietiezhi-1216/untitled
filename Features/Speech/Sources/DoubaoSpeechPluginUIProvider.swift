@@ -10,6 +10,7 @@ package struct SpeechFeatureView: View {
 
     enum Page: String, CaseIterable {
         case dictation = "听写与历史"
+        case shortcuts = "快捷键"
         case preferences = "引擎与设置"
     }
 
@@ -27,6 +28,16 @@ package struct SpeechFeatureView: View {
             switch page {
             case .dictation:
                 DoubaoDictationView(controller: controller)
+            case .shortcuts:
+                ScrollView {
+                    FeatureShortcutsCard(
+                        feature: .speech,
+                        title: "语音听写快捷键",
+                        defaultCommands: feature.defaultCommands,
+                        footer: "支持组合键、单修饰键（如右 ⌘ / 右 ⌃）以及鼠标侧键；单修饰键与侧键需要 macOS「辅助功能」权限。"
+                    )
+                    .padding(.bottom, 16)
+                }
             case .preferences:
                 ScrollView {
                     DoubaoDictationPreferencesView(controller: controller)
