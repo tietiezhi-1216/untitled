@@ -21,10 +21,12 @@ struct ShortcutsWorkspaceView: View {
                     isCreatingNew = true
                     editingCommand = AppCommand(featureID: .shortcuts, title: "", action: .openApplication)
                 } label: {
-                    Label("新建指令", systemImage: "plus")
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                        Text("新建指令")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .panelGlassCapsuleButton(prominent: true)
             }
 
             Form {
@@ -154,10 +156,12 @@ struct PermissionsWorkspaceView: View {
                 Button {
                     Task { await permissions.refreshForDisplay() }
                 } label: {
-                    Label("刷新状态", systemImage: "arrow.clockwise")
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("刷新状态")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .panelGlassCapsuleButton()
             }
 
             Form {

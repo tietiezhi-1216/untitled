@@ -7,10 +7,10 @@ package enum PanelLayout {
     package static let iconRailWidth: CGFloat = 64
     package static let floatingRailWidth: CGFloat = 76
     package static let floatingRailLeadingInset: CGFloat = 10
-    package static let floatingRailTopInset: CGFloat = 8
+    package static let floatingRailTopInset: CGFloat = 10
     package static let floatingRailBottomInset: CGFloat = 10
     package static let floatingRailCornerRadius: CGFloat = 18
-    package static let pageHeaderHeight: CGFloat = 46
+    package static let pageHeaderHeight: CGFloat = 52
     package static let contentInset: CGFloat = 28
     package static let contentVerticalInset: CGFloat = 16
     package static let rowInset: CGFloat = 18
@@ -628,11 +628,20 @@ package struct PanelSeamlessWindowChrome: NSViewRepresentable {
             if !window.styleMask.contains(.fullSizeContentView) {
                 window.styleMask.insert(.fullSizeContentView)
             }
+            // Attach a minimal empty unified toolbar so AppKit expands NSTitlebarView to 52pt
+            // and centers the native traffic lights comfortably inside the floating glass rail.
+            if window.toolbar == nil {
+                let toolbar = NSToolbar(identifier: "UntitledUnifiedTitlebar")
+                toolbar.showsBaselineSeparator = false
+                window.toolbar = toolbar
+            }
+            if window.toolbarStyle != .unified { window.toolbarStyle = .unified }
             if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
             if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
             if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
             if !window.isMovableByWindowBackground { window.isMovableByWindowBackground = true }
             if let toolbar = window.toolbar {
+                toolbar.showsBaselineSeparator = false
                 for index in toolbar.items.indices.reversed()
                 where toolbar.items[index].itemIdentifier == .toggleSidebar {
                     toolbar.removeItem(at: index)
@@ -846,5 +855,109 @@ struct PanelSearchSurface: ViewModifier {
             content.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 15 : 10))
             #endif
         }
+    }
+}
+
+/// Liquid Glass full-capsule button style for header actions (e.g., 区域截图 / 录屏).
+package struct PanelGlassCapsuleButtonStyle: ButtonStyle {
+    package var prominent: Bool
+
+    package init(prominent: Bool = false) {
+        self.prominent = prominent
+    }
+
+    package func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, pressed: configuration.isPressed, prominent: prominent)
+    }
+
+    private struct Face<Label: View>: View {
+        let label: Label
+        let pressed: Bool
+        let prominent: Bool
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        @ViewState private var hovered = false
+
+        var body: some View {
+            let base = label
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(prominent ? Color.white.opacity(enabled ? 1 : 0.55) : Color.primary.opacity(enabled ? 0.96 : 0.42))
+                .padding(.horizontal, 14)
+                .frame(height: 32)
+                .contentShape(Capsule())
+                .onHover { hovered = $0 }
+
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *), !reduceTransparency {
+                if prominent {
+                    base
+                        .background(
+                            Capsule()
+                                .fill(Color.accentColor.opacity(pressed ? 0.92 : (hovered ? 0.84 : 0.74)))
+                        )
+                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.36), Color.white.opacity(0.10)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.7
+                                )
+                                .allowsHitTesting(false)
+                        }
+                } else {
+                    base
+                        .background(
+                            Capsule()
+                                .fill(Color.primary.opacity(pressed ? 0.16 : (hovered ? 0.11 : 0.06)))
+                        )
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.24), Color.primary.opacity(0.08)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.7
+                                )
+                                .allowsHitTesting(false)
+                        }
+                }
+            } else {
+                fallbackCapsule(base)
+            }
+            #else
+            fallbackCapsule(base)
+            #endif
+        }
+
+        private func fallbackCapsule(_ base: some View) -> some View {
+            base
+                .background {
+                    if prominent {
+                        Capsule().fill(Color.accentColor.opacity(pressed ? 0.95 : (hovered ? 0.88 : 0.80)))
+                    } else if reduceTransparency {
+                        Capsule().fill(Color(nsColor: .controlBackgroundColor))
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                    }
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(prominent ? 0.25 : 0.18), lineWidth: 0.7)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+}
+
+package extension View {
+    func panelGlassCapsuleButton(prominent: Bool = false) -> some View {
+        buttonStyle(PanelGlassCapsuleButtonStyle(prominent: prominent))
     }
 }
