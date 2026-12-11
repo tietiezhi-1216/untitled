@@ -46,11 +46,15 @@ struct MainWindowView: View {
         case .none:
             selection = destination
         case .instantRail:
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
                 selection = destination
             }
-        case .verticalSlide, .horizontalPush, .springLift:
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        case .verticalSlide, .horizontalPush:
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.90)) {
+                selection = destination
+            }
+        case .springLift:
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                 selection = destination
             }
         }
@@ -60,17 +64,17 @@ struct MainWindowView: View {
         switch effectiveTransition {
         case .verticalSlide:
             .asymmetric(
-                insertion: .move(edge: transitionForward ? .bottom : .top),
-                removal: .move(edge: transitionForward ? .top : .bottom)
+                insertion: .offset(y: transitionForward ? 20 : -20),
+                removal: .identity
             )
         case .horizontalPush:
             .asymmetric(
-                insertion: .move(edge: transitionForward ? .trailing : .leading),
-                removal: .move(edge: transitionForward ? .leading : .trailing)
+                insertion: .offset(x: transitionForward ? 26 : -26),
+                removal: .identity
             )
         case .springLift:
             .asymmetric(
-                insertion: .scale(scale: 0.982, anchor: .center).combined(with: .offset(y: 12)),
+                insertion: .scale(scale: 0.985, anchor: .center).combined(with: .offset(y: 12)),
                 removal: .identity
             )
         case .instantRail, .none:
@@ -189,12 +193,6 @@ struct MainWindowView: View {
             .clipped()
             .panelUnifiedOverlayScrollbar()
         }
-        .animation(
-            effectiveTransition == .none || effectiveTransition == .instantRail
-                ? nil
-                : .spring(response: 0.30, dampingFraction: 0.86),
-            value: selection
-        )
     }
 
     private var workspaceHeader: some View {
