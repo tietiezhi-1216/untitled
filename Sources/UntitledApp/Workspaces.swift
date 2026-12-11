@@ -160,6 +160,8 @@ struct ShortcutsWorkspaceView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .panelUnifiedOverlayScrollbar()
         .sheet(item: $editingCommand) { command in
             CommandEditor(
                 featureID: .shortcuts,
@@ -211,6 +213,8 @@ struct PermissionsWorkspaceView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .panelUnifiedOverlayScrollbar()
         .task { await permissions.refreshForDisplay() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissions.refreshForDisplay() }
@@ -303,5 +307,7 @@ struct SettingsWorkspaceView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .panelUnifiedOverlayScrollbar()
     }
 }

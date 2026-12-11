@@ -489,64 +489,21 @@ struct CaptureTests {
         try JSONEncoder().encode(records).write(to: directory.appendingPathComponent("history.json"))
     }
 
-    @Test @MainActor func galleryScrollerPaintsRoundCapsOnlyWhenContentOverflows() throws {
+    @Test @MainActor func unifiedOverlayScrollbarConfiguresAllNestedScrollViews() {
         _ = NSApplication.shared
-        let width = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-        let rect = CGRect(x: 0, y: 0, width: width, height: 120)
-        let scroller = PanelGalleryScroller(frame: rect)
-        scroller.scrollerStyle = .legacy
-        scroller.knobProportion = 0.3
-        scroller.doubleValue = 0.5
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let scroll = NSScrollView(frame: root.bounds)
+        scroll.drawsBackground = true
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        root.addSubview(scroll)
 
-        func render() throws -> NSBitmapImageRep {
-            let bitmap = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: Int(rect.width), pixelsHigh: Int(rect.height),
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-            let graphics = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            NSGraphicsContext.current = graphics
-            graphics.cgContext.clear(rect)
-            scroller.draw(rect)
-            return bitmap
-        }
+        PanelUnifiedScrollChrome.Anchor.configureScrollViews(in: root)
 
-        func alpha(in bitmap: NSBitmapImageRep, x: CGFloat, y: CGFloat) -> CGFloat {
-            bitmap.colorAt(x: Int(x), y: bitmap.pixelsHigh - 1 - Int(y))?.alphaComponent ?? 0
-        }
-
-        for name in [NSAppearance.Name.aqua, .darkAqua] {
-            scroller.appearance = NSAppearance(named: name)
-            scroller.isEnabled = true
-            let slot = scroller.rect(for: .knobSlot)
-            let knob = scroller.rect(for: .knob)
-            try #require(!slot.isEmpty && !knob.isEmpty)
-            let image = try render()
-            func paintedWidth(at y: CGFloat, threshold: CGFloat) -> Int {
-                (0..<image.pixelsWide).count { alpha(in: image, x: CGFloat($0), y: y) > threshold }
-            }
-            let trackRow = slot.minY + slot.width
-            let trackWidth = paintedWidth(at: trackRow, threshold: 0.02)
-            let knobWidth = paintedWidth(at: knob.midY, threshold: 0.3)
-            // Both pills occupy the same 11-point column, with up to one
-            // antialiased pixel difference at fractional boundaries.
-            let expectedWidth = min(11, slot.width, knob.width)
-            #expect(abs(CGFloat(trackWidth) - expectedWidth) <= 1)
-            #expect(abs(CGFloat(knobWidth) - expectedWidth) <= 1)
-            #expect(abs(trackWidth - knobWidth) <= 1)
-            for y in [slot.minY + 0.5, slot.maxY - 0.5] {
-                #expect(paintedWidth(at: y, threshold: 0.02) < trackWidth)
-                #expect(alpha(in: image, x: slot.midX, y: y) > 0.02)
-            }
-            #expect(alpha(in: image, x: knob.midX, y: knob.midY) > 0.5)
-            if !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-                #expect((0.04...0.055).contains(alpha(in: image, x: slot.midX, y: trackRow)))
-            }
-            scroller.isEnabled = false
-            let empty = try render()
-            #expect(alpha(in: empty, x: knob.midX, y: knob.midY) == 0)
-        }
+        #expect(!scroll.drawsBackground)
+        #expect(scroll.scrollerStyle == .overlay)
+        #expect(scroll.autohidesScrollers)
+        #expect(scroll.scrollerKnobStyle == .default)
     }
 
     private func solid(width: Int, height: Int, color: NSColor) throws -> CGImage {

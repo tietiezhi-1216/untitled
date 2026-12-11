@@ -120,6 +120,8 @@ struct MainWindowView: View {
             Divider().opacity(0.35)
             workspaceContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .id(selection)
+        .panelUnifiedOverlayScrollbar()
         }
     }
 
@@ -228,25 +230,26 @@ private struct IconRailItem: View {
     let isActive: Bool
     var hasAttention: Bool = false
     let action: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var hovered = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: symbol)
                     .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color(nsColor: .windowBackgroundColor) : .primary.opacity(hovered ? 0.95 : 0.72))
+                    .foregroundStyle(Color.primary.opacity(isSelected ? 1 : (hovered ? 0.92 : 0.66)))
                     .frame(width: 40, height: 40)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(isSelected ? Color.primary : Color.primary.opacity(hovered ? 0.08 : 0))
-                    )
+                    .background {
+                        selectionBackdrop(shape: shape)
+                    }
 
                 if hasAttention {
                     Circle()
                         .fill(Color.orange)
-                        .frame(width: 7, height: 7)
-                        .offset(x: -4, y: 4)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -5, y: 5)
                 } else if isActive && !isSelected {
                     Circle()
                         .fill(Color.green.opacity(0.85))
@@ -259,5 +262,31 @@ private struct IconRailItem: View {
         .help(title)
         .accessibilityLabel(title)
         .onHover { hovered = $0 }
+    }
+
+    @ViewBuilder
+    private func selectionBackdrop(shape: RoundedRectangle) -> some View {
+        if isSelected {
+            if #available(macOS 26.0, *), !reduceTransparency {
+                shape
+                    .fill(Color.primary.opacity(0.10))
+                    .glassEffect(.regular.interactive(), in: shape)
+            } else {
+                shape
+                    .fill(Color.primary.opacity(0.14))
+                    .overlay {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.28), Color.primary.opacity(0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                    }
+            }
+        } else if hovered {
+            shape.fill(Color.primary.opacity(0.07))
+        }
     }
 }

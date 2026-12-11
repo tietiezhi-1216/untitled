@@ -230,6 +230,8 @@ private struct DoubaoDictationPreferencesView: View {
                 }
             }
         }.formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .panelUnifiedOverlayScrollbar()
     }
 
     private func save(_ settings: DictationPreferences) {
