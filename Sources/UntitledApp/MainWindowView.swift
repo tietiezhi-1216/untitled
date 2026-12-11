@@ -112,8 +112,18 @@ struct MainWindowView: View {
         }
         .onChange(of: store.requestedFeature) { _, feature in
             if let feature {
-                selection = .feature(feature)
+                if !store.isEnabled(feature) { store.setEnabled(feature, true) }
+                select(.feature(feature))
                 store.requestedFeature = nil
+            }
+        }
+        .onChange(of: store.enabledFeatures) { _, _ in
+            if case .feature(let current) = selection, !store.isEnabled(current) {
+                if let fallback = FeatureID.allCases.first(where: { store.isEnabled($0) }) {
+                    select(.feature(fallback))
+                } else {
+                    select(.settings)
+                }
             }
         }
         .alert(
@@ -129,13 +139,13 @@ struct MainWindowView: View {
     // MARK: - Narrow Icon-Only Rail (Option C)
 
     private var iconRail: some View {
-        VStack(spacing: 8) {
-            ForEach(FeatureID.allCases) { feature in
+        let enabledFeatures = FeatureID.allCases.filter { store.isEnabled($0) }
+        return VStack(spacing: 8) {
+            ForEach(enabledFeatures) { feature in
                 IconRailItem(
                     symbol: feature.symbol,
                     title: feature.title,
                     isSelected: selection == .feature(feature),
-                    isActive: store.isEnabled(feature),
                     namespace: railNamespace
                 ) {
                     select(.feature(feature))
@@ -152,7 +162,6 @@ struct MainWindowView: View {
                 symbol: "hand.raised",
                 title: "系统权限",
                 isSelected: selection == .permissions,
-                isActive: false,
                 hasAttention: store.permissions.pendingRequest != nil,
                 namespace: railNamespace
             ) {
@@ -163,7 +172,6 @@ struct MainWindowView: View {
                 symbol: "gearshape",
                 title: "设置",
                 isSelected: selection == .settings,
-                isActive: false,
                 namespace: railNamespace
             ) {
                 select(.settings)
@@ -258,27 +266,19 @@ struct MainWindowView: View {
         switch selection {
         case .feature(.screenshot):
             CaptureFeatureView(feature: modules.capture)
-                .padding(.top, 16)
+                .padding(.top, 14)
         case .feature(.speech):
             SpeechFeatureView(feature: modules.speech)
-                .padding(.top, 16)
+                .padding(.top, 14)
         case .feature(.peripheralSharing):
-            ScrollView {
-                PeripheralSharingFeatureView(feature: modules.sharing)
-                    .padding(.horizontal, PanelLayout.contentInset)
-                    .padding(.vertical, 16)
-            }
-            .scrollContentBackground(.hidden)
+            PeripheralSharingFeatureView(feature: modules.sharing)
+                .padding(.top, 14)
         case .feature(.wirelessMic):
             WirelessMicrophoneFeatureView(feature: modules.wirelessMic)
-                .padding(.top, 16)
+                .padding(.top, 14)
         case .feature(.proxy):
-            ScrollView {
-                SingBoxFeatureView(feature: modules.proxy)
-                    .padding(.horizontal, PanelLayout.contentInset)
-                    .padding(.vertical, 16)
-            }
-            .scrollContentBackground(.hidden)
+            SingBoxFeatureView(feature: modules.proxy)
+                .padding(.top, 14)
         case .feature(.shortcuts):
             ShortcutsWorkspaceView()
         case .permissions:
@@ -293,7 +293,6 @@ private struct IconRailItem: View {
     let symbol: String
     let title: String
     let isSelected: Bool
-    let isActive: Bool
     var hasAttention: Bool = false
     let namespace: Namespace.ID
     let action: () -> Void
@@ -316,11 +315,6 @@ private struct IconRailItem: View {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 6, height: 6)
-                        .offset(x: -5, y: 5)
-                } else if isActive && !isSelected {
-                    Circle()
-                        .fill(Color.green.opacity(0.85))
-                        .frame(width: 5, height: 5)
                         .offset(x: -5, y: 5)
                 }
             }

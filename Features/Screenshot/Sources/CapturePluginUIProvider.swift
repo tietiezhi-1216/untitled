@@ -18,16 +18,7 @@ package struct CaptureFeatureView: View {
     package var body: some View {
         let capture = feature.screenshots(in: store)
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Picker("截图与录屏", selection: $page) {
-                    ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 340)
-
-                Spacer(minLength: 8)
-
+            FeatureTabBar("截图与录屏", selection: $page) {
                 Button {
                     Task {
                         do { try await feature.perform(.captureRegion, in: store) }
@@ -52,7 +43,6 @@ package struct CaptureFeatureView: View {
                 .controlSize(.regular)
                 .disabled(!store.isEnabled(.screenshot) || (capture.busy && !capture.isRecording))
             }
-            .padding(.horizontal, PanelLayout.contentInset)
 
             Group {
                 switch page {

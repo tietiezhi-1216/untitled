@@ -420,20 +420,54 @@ extension ActionKind {
 package struct SingBoxFeatureView: View {
     let feature: SingBoxFeature
     @EnvironmentObject private var store: AppStore
+    @ViewState private var page = Page.workspace
+
+    enum Page: String, CaseIterable {
+        case workspace = "代理与节点"
+        case shortcuts = "快捷键"
+    }
 
     package init(feature: SingBoxFeature) { self.feature = feature }
 
     package var body: some View {
-        Group {
-            if let model = try? feature.controller(in: store) {
-                SingBoxView(model: model)
-            } else {
-                ContentUnavailableView(
-                    "无法打开网络代理",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("请检查代理配置文件是否可读。")
-                )
+        VStack(alignment: .leading, spacing: 14) {
+            FeatureTabBar("网络代理", selection: $page)
+
+            Group {
+                switch page {
+                case .workspace:
+                    ScrollView {
+                        Group {
+                            if let model = try? feature.controller(in: store) {
+                                SingBoxView(model: model)
+                            } else {
+                                ContentUnavailableView(
+                                    "无法打开网络代理",
+                                    systemImage: "exclamationmark.triangle",
+                                    description: Text("请检查代理配置文件是否可读。")
+                                )
+                            }
+                        }
+                        .padding(.horizontal, PanelLayout.contentInset)
+                        .padding(.bottom, 16)
+                    }
+                    .scrollContentBackground(.hidden)
+                case .shortcuts:
+                    ScrollView {
+                        FeatureShortcutsCard(
+                            feature: .proxy,
+                            title: "网络代理快捷键",
+                            defaultCommands: feature.defaultCommands,
+                            footer: "按下快捷键可快速开启或关闭系统代理。"
+                        )
+                        .padding(.horizontal, PanelLayout.contentInset)
+                        .padding(.bottom, 16)
+                    }
+                    .scrollContentBackground(.hidden)
+                }
             }
+            .id(page)
+            .panelUnifiedOverlayScrollbar()
         }
     }
 }

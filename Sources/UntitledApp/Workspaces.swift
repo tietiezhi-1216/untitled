@@ -6,14 +6,9 @@ struct ShortcutsWorkspaceView: View {
     @EnvironmentObject private var store: AppStore
     @ViewState private var editingCommand: AppCommand?
     @ViewState private var isCreatingNew = false
-    @ViewState private var shortcutError: String?
 
     private var customCommands: [AppCommand] {
         store.commands(for: .shortcuts)
-    }
-
-    private var builtInFeaturesWithCommands: [FeatureID] {
-        FeatureID.allCases.filter { $0 != .shortcuts && !store.commands(for: $0).isEmpty }
     }
 
     var body: some View {
@@ -52,51 +47,8 @@ struct ShortcutsWorkspaceView: View {
             } header: {
                 Text("全局调度")
             } footer: {
-                Text("优先响应、单修饰键（如右 ⌘）和鼠标侧键需要 macOS「辅助功能」权限。")
+                Text("各内置功能的专属快捷键请在对应功能页面内配置；优先响应、单修饰键和鼠标侧键需要 macOS「辅助功能」权限。")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-
-            ForEach(builtInFeaturesWithCommands) { feature in
-                let enabled = store.isEnabled(feature)
-                Section {
-                    ForEach(store.commands(for: feature)) { command in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(store.title(for: command))
-                                    .font(.callout.weight(.medium))
-                                if let message = store.hotKeyErrors[command.id] {
-                                    Text(message).font(.caption).foregroundStyle(.red)
-                                }
-                            }
-                            Spacer(minLength: 8)
-                            ShortcutRecorder(
-                                hotKey: Binding(
-                                    get: { command.hotKey },
-                                    set: { updateBuiltInHotKey($0, for: command) }
-                                ),
-                                error: $shortcutError,
-                                allowedInputs: feature.allowedShortcutInputs
-                            )
-                            .frame(width: 170, height: 26)
-                            .disabled(!enabled)
-                            Button("清除") {
-                                updateBuiltInHotKey(nil, for: command)
-                            }
-                            .controlSize(.small)
-                            .disabled(!enabled || command.hotKey == nil)
-                        }
-                    }
-                    if let shortcutError {
-                        Text(shortcutError).font(.caption).foregroundStyle(.red)
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Text(feature.title)
-                        if !enabled {
-                            Text("（已停用）").foregroundStyle(.secondary)
-                        }
-                    }
-                }
             }
 
             Section {
@@ -170,18 +122,6 @@ struct ShortcutsWorkspaceView: View {
                 isNew: isCreatingNew
             )
             .environmentObject(store)
-        }
-    }
-
-    private func updateBuiltInHotKey(_ key: HotKey?, for command: AppCommand) {
-        var updated = command
-        updated.hotKey = key
-        updated.isEnabled = true
-        do {
-            try store.updateCommand(updated)
-            shortcutError = nil
-        } catch {
-            shortcutError = error.localizedDescription
         }
     }
 }
@@ -278,6 +218,7 @@ private struct PermissionRowView: View {
 }
 
 struct SettingsWorkspaceView: View {
+    @EnvironmentObject private var store: AppStore
     @ObservedObject var permissions: HostPermissionCenter
     @StateObject private var softwareUpdate = HostSoftwareUpdate()
     @AppStorage("appearance") private var appearance: AppAppearance = .system
@@ -285,6 +226,41 @@ struct SettingsWorkspaceView: View {
 
     var body: some View {
         Form {
+            Section {
+                ForEach(FeatureID.allCases) { feature in
+                    HStack(spacing: 12) {
+                        Image(systemName: feature.symbol)
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(feature.title)
+                                .font(.callout.weight(.medium))
+                            Text(feature.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { store.isEnabled(feature) },
+                                set: { store.setEnabled(feature, $0) }
+                            )
+                        )
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("功能模块")
+            } footer: {
+                Text("左侧边栏仅显示已启用的功能；停用后将立即释放该模块的快捷键与后台资源。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section {
                 Picker("主题", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { item in

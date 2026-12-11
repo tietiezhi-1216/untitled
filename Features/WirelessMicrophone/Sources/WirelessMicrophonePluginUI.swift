@@ -15,6 +15,7 @@ package struct WirelessMicrophoneFeatureView: View {
             controller: controller,
             controls: controller.controls,
             localInput: controller.localInput,
+            defaultCommands: feature.defaultCommands,
             isEnabled: store.isEnabled(.wirelessMic),
             needsUpgrade: false,
             canEnableMapping: true
@@ -28,6 +29,7 @@ private struct WirelessMicrophoneView: View {
     @ObservedObject var controller: WirelessMicrophoneController
     @ObservedObject var controls: XiaomiRemoteControls
     @ObservedObject var localInput: WirelessMicrophoneLocalInput
+    let defaultCommands: [AppCommand]
     let isEnabled: Bool
     let needsUpgrade: Bool
     let canEnableMapping: Bool
@@ -39,18 +41,15 @@ private struct WirelessMicrophoneView: View {
     @ViewState private var setupStatus: String?
     @ViewState private var inputSources: [XiaomiVoiceInputSource.Choice] = []
     enum Page: String, CaseIterable {
-        case mapping = "按键映射", connection = "连接与语音", profiles = "方案与动作", applications = "聚焦与翻页", stats = "使用统计", history = "回眸"
+        case mapping = "按键映射", connection = "连接与语音", profiles = "方案与动作", applications = "聚焦与翻页", stats = "使用统计", history = "回眸", shortcuts = "快捷键"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             if needsUpgrade {
                 Label("通过「插件商店 → 从 ZIP 安装」更新无线麦，启用小米遥控器连接。", systemImage: "arrow.down.circle")
             } else {
-                Picker("无线麦功能", selection: $page) {
-                    ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
-                .padding(.horizontal, PanelLayout.contentInset)
+                FeatureTabBar("无线麦功能", selection: $page)
                 ScrollViewReader { scrolling in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -75,6 +74,13 @@ private struct WirelessMicrophoneView: View {
                             case .applications: XiaomiApplicationRulesView(controls: controls, report: reportError)
                             case .stats: XiaomiUsageView(journal: controller.journal)
                             case .history: XiaomiHistoryView(journal: controller.journal, clients: controller.agentAccess, recordings: controller.recordings, controls: controls, report: reportError)
+                            case .shortcuts:
+                                FeatureShortcutsCard(
+                                    feature: .wirelessMic,
+                                    title: "无线麦快捷键",
+                                    defaultCommands: defaultCommands,
+                                    footer: "可绑定查找/断开小米遥控器，以及按住快捷键临时使用 Mac 实体麦克风收音。"
+                                )
                             }
                         }
                         .padding(.horizontal, PanelLayout.contentInset)
