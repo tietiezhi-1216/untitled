@@ -17,8 +17,12 @@ package struct CaptureFeatureView: View {
 
     package var body: some View {
         let capture = feature.screenshots(in: store)
-        VStack(alignment: .leading, spacing: 14) {
-            FeatureTabBar("截图与录屏", selection: $page) {
+        VStack(alignment: .leading, spacing: 10) {
+            FeaturePageHeader(
+                title: FeatureID.screenshot.title,
+                summary: FeatureID.screenshot.subtitle,
+                selection: $page
+            ) {
                 Button {
                     Task {
                         do { try await feature.perform(.captureRegion, in: store) }

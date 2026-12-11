@@ -34,15 +34,14 @@ struct UntitledApp: App {
                     Task { await store.launch(arguments: arguments) }
                 }
         }
-        .windowStyle(.automatic)
-        .windowToolbarStyle(.automatic)
-        .defaultSize(width: 920, height: 640)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 960, height: 660)
         .onChange(of: appearance, initial: true) { _, appearance in
             NSApplication.shared.appearance = appearance.appKitAppearance
         }
 
         Settings {
-            SettingsWorkspaceView(permissions: store.permissions)
+            SettingsWorkspaceView(permissions: store.permissions, showsHeader: false)
                 .environmentObject(store)
                 .frame(width: 580, height: 500)
         }

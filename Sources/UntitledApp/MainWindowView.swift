@@ -84,11 +84,11 @@ struct MainWindowView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            iconRail
-            Divider().opacity(0.45)
+            floatingIconRail
             detailWorkspace
         }
-        .frame(minWidth: 780, minHeight: 560)
+        .ignoresSafeArea(.all, edges: .top)
+        .frame(minWidth: 820, minHeight: 580)
         .panelTranslucentWindowBackground(reduceTransparency: reduceTransparency)
         .background {
             PanelSeamlessWindowChrome().allowsHitTesting(false)
@@ -136,11 +136,22 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: - Narrow Icon-Only Rail (Option C)
+    // MARK: - Floating Liquid Glass Rail with Integrated Traffic Lights (Option D + F)
 
-    private var iconRail: some View {
+    private var floatingIconRail: some View {
         let enabledFeatures = FeatureID.allCases.filter { store.isEnabled($0) }
+        let railShape = RoundedRectangle(cornerRadius: PanelLayout.floatingRailCornerRadius, style: .continuous)
+
         return VStack(spacing: 8) {
+            // Reserves centered top space for the native macOS traffic lights inside the floating rail.
+            Color.clear
+                .frame(height: 28)
+
+            Capsule()
+                .fill(Color.primary.opacity(0.16))
+                .frame(width: 24, height: 1)
+                .padding(.bottom, 4)
+
             ForEach(enabledFeatures) { feature in
                 IconRailItem(
                     symbol: feature.symbol,
@@ -154,9 +165,10 @@ struct MainWindowView: View {
 
             Spacer(minLength: 12)
 
-            Divider()
-                .padding(.horizontal, 14)
-                .opacity(0.5)
+            Capsule()
+                .fill(Color.primary.opacity(0.14))
+                .frame(width: 24, height: 1)
+                .padding(.vertical, 2)
 
             IconRailItem(
                 symbol: "hand.raised",
@@ -177,88 +189,68 @@ struct MainWindowView: View {
                 select(.settings)
             }
         }
-        .padding(.top, 14)
-        .padding(.bottom, 16)
-        .frame(width: PanelLayout.iconRailWidth)
+        .padding(.top, 10)
+        .padding(.bottom, 14)
+        .frame(width: PanelLayout.floatingRailWidth)
         .frame(maxHeight: .infinity)
-        .background(.primary.opacity(0.02))
+        .background {
+            floatingRailSurface(shape: railShape)
+        }
+        .padding(.top, PanelLayout.floatingRailTopInset)
+        .padding(.leading, PanelLayout.floatingRailLeadingInset)
+        .padding(.bottom, PanelLayout.floatingRailBottomInset)
     }
 
-    // MARK: - Single-Column Focused Workspace
+    @ViewBuilder
+    private func floatingRailSurface(shape: RoundedRectangle) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), !reduceTransparency {
+            shape
+                .fill(Color.primary.opacity(0.035))
+                .glassEffect(.regular, in: shape)
+                .overlay {
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.24), Color.primary.opacity(0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                        .allowsHitTesting(false)
+                }
+        } else {
+            fallbackFloatingRailSurface(shape: shape)
+        }
+        #else
+        fallbackFloatingRailSurface(shape: shape)
+        #endif
+    }
+
+    private func fallbackFloatingRailSurface(shape: RoundedRectangle) -> some View {
+        shape
+            .fill(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.ultraThinMaterial))
+            .overlay {
+                shape
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    // MARK: - Borderless Unified Workspace Canvas (Option F)
 
     @ViewBuilder
     private var detailWorkspace: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            workspaceHeader
-            Divider().opacity(0.35)
-            ZStack(alignment: .topLeading) {
-                workspaceContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .id(selection)
-                    .transition(contentTransition)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .clipped()
-            .panelUnifiedOverlayScrollbar()
+        ZStack(alignment: .topLeading) {
+            workspaceContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .id(selection)
+                .transition(contentTransition)
         }
-    }
-
-    private var workspaceHeader: some View {
-        HStack(alignment: .center, spacing: 14) {
-            switch selection {
-            case .feature(let feature):
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(feature.title)
-                        .font(.title2.weight(.semibold))
-                    Text(feature.subtitle)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 12)
-                Toggle(
-                    isOn: Binding(
-                        get: { store.isEnabled(feature) },
-                        set: { store.setEnabled(feature, $0) }
-                    )
-                ) {
-                    Text(store.isEnabled(feature) ? "已启用" : "已停用")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .help(store.isEnabled(feature) ? "停用\(feature.title)" : "启用\(feature.title)")
-
-            case .permissions:
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("系统权限")
-                        .font(.title2.weight(.semibold))
-                    Text("集中管理 macOS 系统授权，所有模块按需检查与触发")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    Task { await store.permissions.refreshForDisplay() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .panelGlassButton(circular: true)
-                .help("刷新权限状态")
-
-            case .settings:
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("设置")
-                        .font(.title2.weight(.semibold))
-                    Text("外观、全局快捷键策略与软件更新")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-        }
-        .padding(.horizontal, PanelLayout.contentInset)
-        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .panelUnifiedOverlayScrollbar()
     }
 
     @ViewBuilder
@@ -266,19 +258,14 @@ struct MainWindowView: View {
         switch selection {
         case .feature(.screenshot):
             CaptureFeatureView(feature: modules.capture)
-                .padding(.top, 14)
         case .feature(.speech):
             SpeechFeatureView(feature: modules.speech)
-                .padding(.top, 14)
         case .feature(.peripheralSharing):
             PeripheralSharingFeatureView(feature: modules.sharing)
-                .padding(.top, 14)
         case .feature(.wirelessMic):
             WirelessMicrophoneFeatureView(feature: modules.wirelessMic)
-                .padding(.top, 14)
         case .feature(.proxy):
             SingBoxFeatureView(feature: modules.proxy)
-                .padding(.top, 14)
         case .feature(.shortcuts):
             ShortcutsWorkspaceView()
         case .permissions:

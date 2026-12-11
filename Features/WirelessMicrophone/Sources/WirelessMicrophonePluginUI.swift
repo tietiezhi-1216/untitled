@@ -45,11 +45,15 @@ private struct WirelessMicrophoneView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             if needsUpgrade {
                 Label("通过「插件商店 → 从 ZIP 安装」更新无线麦，启用小米遥控器连接。", systemImage: "arrow.down.circle")
             } else {
-                FeatureTabBar("无线麦功能", selection: $page)
+                FeaturePageHeader(
+                    title: FeatureID.wirelessMic.title,
+                    summary: FeatureID.wirelessMic.subtitle,
+                    selection: $page
+                )
                 ScrollViewReader { scrolling in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
