@@ -145,12 +145,14 @@ struct MainWindowView: View {
         return VStack(spacing: 8) {
             // Reserves centered top space for the native macOS traffic lights inside the floating rail.
             Color.clear
-                .frame(height: 28)
+                .frame(height: 24)
 
-            Capsule()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 24, height: 1)
-                .padding(.bottom, 4)
+            Text(HostInfo.name)
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary.opacity(0.56))
+                .tracking(0.3)
+                .lineLimit(1)
+                .padding(.bottom, 8)
 
             ForEach(enabledFeatures) { feature in
                 IconRailItem(
@@ -163,12 +165,7 @@ struct MainWindowView: View {
                 }
             }
 
-            Spacer(minLength: 12)
-
-            Capsule()
-                .fill(Color.primary.opacity(0.14))
-                .frame(width: 24, height: 1)
-                .padding(.vertical, 2)
+            Spacer(minLength: 16)
 
             IconRailItem(
                 symbol: "hand.raised",
@@ -287,13 +284,13 @@ private struct IconRailItem: View {
     @ViewState private var hovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: symbol)
-                    .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(Color.primary.opacity(isSelected ? 1 : (hovered ? 0.92 : 0.66)))
-                    .frame(width: 40, height: 40)
+                    .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(Color.primary.opacity(isSelected ? 1 : (hovered ? 0.92 : 0.68)))
+                    .frame(width: 42, height: 42)
                     .background {
                         selectionBackdrop(shape: shape)
                     }

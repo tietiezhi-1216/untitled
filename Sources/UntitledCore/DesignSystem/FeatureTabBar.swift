@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Unified borderless single-row workspace header (Option D + F):
 /// - Left: bold feature title + subtle `?` info button (popover + tooltip for feature description).
-/// - Right: segmented tabs and/or contextual action buttons in the top-right corner.
-/// - No feature toggle switch (toggles live in Settings → 功能模块) and no horizontal divider seam.
+/// - Right: custom Liquid Glass pill segmented tabs and/or Liquid Glass capsule action buttons.
+/// - Zero horizontal or vertical divider lines; feature toggles live in Settings → 功能模块.
 package struct FeaturePageHeader<Trailing: View>: View {
     private let title: String
     private let summary: String
@@ -21,7 +21,7 @@ package struct FeaturePageHeader<Trailing: View>: View {
 
     package var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            HStack(alignment: .center, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(title)
                     .font(.title2.weight(.semibold))
                     .lineLimit(1)
@@ -34,9 +34,8 @@ package struct FeaturePageHeader<Trailing: View>: View {
 
             trailing
         }
-        .frame(minHeight: PanelLayout.pageHeaderHeight)
+        .frame(height: PanelLayout.pageHeaderHeight)
         .padding(.horizontal, PanelLayout.contentInset)
-        .padding(.top, 10)
     }
 }
 
@@ -47,8 +46,7 @@ package extension FeaturePageHeader where Trailing == EmptyView {
 }
 
 package extension FeaturePageHeader {
-    /// Unified single-row header with segmented tabs (and optional trailing action buttons)
-    /// placed cleanly in the top-right corner.
+    /// Unified single-row header with Liquid Glass pill tabs and optional trailing Liquid Glass action buttons.
     init<Page: Hashable & CaseIterable & RawRepresentable, Actions: View>(
         title: String,
         summary: String,
@@ -66,7 +64,7 @@ package extension FeaturePageHeader {
         }
     }
 
-    /// Unified single-row header with segmented tabs in the top-right corner and no extra action buttons.
+    /// Unified single-row header with Liquid Glass pill tabs and no extra action buttons.
     init<Page: Hashable & CaseIterable & RawRepresentable>(
         title: String,
         summary: String,
@@ -98,25 +96,164 @@ where Page.RawValue == String, Page.AllCases: RandomAccessCollection {
     }
 
     package var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Picker(label, selection: $selection) {
-                ForEach(Array(Page.allCases), id: \.self) { page in
-                    Text(page.rawValue).tag(page)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+        HStack(alignment: .center, spacing: 12) {
+            LiquidGlassSegmentedTabs(label: label, selection: $selection)
 
             if hasActions {
-                Capsule()
-                    .fill(Color.primary.opacity(0.14))
-                    .frame(width: 1, height: 18)
                 HStack(alignment: .center, spacing: 8) {
                     actions
                 }
             }
         }
+    }
+}
+
+/// Custom macOS 26 Liquid Glass capsule segmented tabs:
+/// translucent glass capsule track + sliding frosted glass active pill, zero vertical separators.
+package struct LiquidGlassSegmentedTabs<Page: Hashable & CaseIterable & RawRepresentable>: View
+where Page.RawValue == String, Page.AllCases: RandomAccessCollection {
+    let label: String
+    @Binding var selection: Page
+    @Namespace private var tabNamespace
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    package init(label: String, selection: Binding<Page>) {
+        self.label = label
+        self._selection = selection
+    }
+
+    package var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(Page.allCases), id: \.self) { page in
+                LiquidGlassTabButton(
+                    title: page.rawValue,
+                    isSelected: selection == page,
+                    namespace: tabNamespace
+                ) {
+                    if reduceMotion {
+                        selection = page
+                    } else {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            selection = page
+                        }
+                    }
+                }
+            }
+        }
+        .padding(3)
+        .background {
+            trackSurface
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private var trackSurface: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), !reduceTransparency {
+            Capsule()
+                .fill(Color.primary.opacity(0.055))
+                .glassEffect(.regular, in: .capsule)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.22), Color.primary.opacity(0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.65
+                        )
+                        .allowsHitTesting(false)
+                }
+        } else {
+            fallbackTrack
+        }
+        #else
+        fallbackTrack
+        #endif
+    }
+
+    private var fallbackTrack: some View {
+        Capsule()
+            .fill(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.ultraThinMaterial))
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.65)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct LiquidGlassTabButton: View {
+    let title: String
+    let isSelected: Bool
+    let namespace: Namespace.ID
+    let action: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(isSelected ? 1.0 : (hovered ? 0.92 : 0.72)))
+                .lineLimit(1)
+                .padding(.horizontal, 13)
+                .frame(height: 26)
+                .background {
+                    if isSelected {
+                        activePill
+                            .matchedGeometryEffect(id: "liquid.glass.tab.active", in: namespace)
+                    } else if hovered {
+                        Capsule().fill(Color.primary.opacity(0.07))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+
+    @ViewBuilder
+    private var activePill: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), !reduceTransparency {
+            Capsule()
+                .fill(Color.white.opacity(0.18))
+                .glassEffect(.regular, in: .capsule)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.36), Color.white.opacity(0.10)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.65
+                        )
+                        .allowsHitTesting(false)
+                }
+        } else {
+            Capsule()
+                .fill(Color.primary.opacity(0.16))
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.65)
+                        .allowsHitTesting(false)
+                }
+        }
+        #else
+        Capsule()
+            .fill(Color.primary.opacity(0.16))
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.65)
+                    .allowsHitTesting(false)
+            }
+        #endif
     }
 }
 
@@ -132,15 +269,15 @@ private struct FeatureInfoButton: View {
         } label: {
             Image(systemName: "questionmark")
                 .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(Color.primary.opacity(hovered || showingPopover ? 0.92 : 0.56))
-                .frame(width: 20, height: 20)
+                .foregroundStyle(Color.primary.opacity(hovered || showingPopover ? 0.94 : 0.62))
+                .frame(width: 21, height: 21)
                 .background(
-                    Color.primary.opacity(hovered || showingPopover ? 0.14 : 0.08),
+                    Color.primary.opacity(hovered || showingPopover ? 0.16 : 0.09),
                     in: Circle()
                 )
                 .overlay {
                     Circle()
-                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
                         .allowsHitTesting(false)
                 }
         }

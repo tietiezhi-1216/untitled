@@ -29,10 +29,12 @@ package struct CaptureFeatureView: View {
                         catch { store.handleExecutionError(error) }
                     }
                 } label: {
-                    Label("区域截图", systemImage: "viewfinder")
+                    HStack(spacing: 6) {
+                        Image(systemName: "viewfinder")
+                        Text("区域截图")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .panelGlassCapsuleButton(prominent: true)
                 .disabled(!store.isEnabled(.screenshot) || capture.busy)
 
                 Button {
@@ -41,10 +43,13 @@ package struct CaptureFeatureView: View {
                         catch { store.handleExecutionError(error) }
                     }
                 } label: {
-                    Label(capture.isRecording ? "停止录屏" : "录屏", systemImage: capture.isRecording ? "stop.circle.fill" : "record.circle")
+                    HStack(spacing: 6) {
+                        Image(systemName: capture.isRecording ? "stop.circle.fill" : "record.circle.fill")
+                            .foregroundStyle(.red)
+                        Text(capture.isRecording ? "停止录屏" : "录屏")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .panelGlassCapsuleButton()
                 .disabled(!store.isEnabled(.screenshot) || (capture.busy && !capture.isRecording))
             }
 
