@@ -489,21 +489,22 @@ struct CaptureTests {
         try JSONEncoder().encode(records).write(to: directory.appendingPathComponent("history.json"))
     }
 
-    @Test @MainActor func unifiedOverlayScrollbarConfiguresAllNestedScrollViews() {
+    @Test @MainActor func unifiedGlassScrollbarConfiguresAllNestedScrollViews() {
         _ = NSApplication.shared
         let root = NSView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
         let scroll = NSScrollView(frame: root.bounds)
+        scroll.hasVerticalScroller = true
         scroll.drawsBackground = true
-        scroll.scrollerStyle = .legacy
-        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
         root.addSubview(scroll)
 
         PanelUnifiedScrollChrome.Anchor.configureScrollViews(in: root)
 
         #expect(!scroll.drawsBackground)
-        #expect(scroll.scrollerStyle == .overlay)
-        #expect(scroll.autohidesScrollers)
-        #expect(scroll.scrollerKnobStyle == .default)
+        #expect(scroll.scrollerStyle == .legacy)
+        #expect(!scroll.autohidesScrollers)
+        #expect(scroll.verticalScroller is PanelGlassScroller)
     }
 
     private func solid(width: Int, height: Int, color: NSColor) throws -> CGImage {

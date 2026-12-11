@@ -17,8 +17,21 @@ struct MainWindowView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var railNamespace
     @Binding var selection: WorkspaceDestination
     let modules: AppModules
+
+    private func select(_ destination: WorkspaceDestination) {
+        guard selection != destination else { return }
+        if reduceMotion {
+            selection = destination
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                selection = destination
+            }
+        }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -73,9 +86,10 @@ struct MainWindowView: View {
                     symbol: feature.symbol,
                     title: feature.title,
                     isSelected: selection == .feature(feature),
-                    isActive: store.isEnabled(feature)
+                    isActive: store.isEnabled(feature),
+                    namespace: railNamespace
                 ) {
-                    selection = .feature(feature)
+                    select(.feature(feature))
                 }
             }
 
@@ -90,18 +104,20 @@ struct MainWindowView: View {
                 title: "系统权限",
                 isSelected: selection == .permissions,
                 isActive: false,
-                hasAttention: store.permissions.pendingRequest != nil
+                hasAttention: store.permissions.pendingRequest != nil,
+                namespace: railNamespace
             ) {
-                selection = .permissions
+                select(.permissions)
             }
 
             IconRailItem(
                 symbol: "gearshape",
                 title: "设置",
                 isSelected: selection == .settings,
-                isActive: false
+                isActive: false,
+                namespace: railNamespace
             ) {
-                selection = .settings
+                select(.settings)
             }
         }
         .padding(.top, 14)
@@ -120,9 +136,18 @@ struct MainWindowView: View {
             Divider().opacity(0.35)
             workspaceContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .id(selection)
-        .panelUnifiedOverlayScrollbar()
+                .id(selection)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .asymmetric(
+                            insertion: .opacity.combined(with: .offset(y: 6)),
+                            removal: .opacity
+                        )
+                )
+                .panelUnifiedOverlayScrollbar()
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: selection)
     }
 
     private var workspaceHeader: some View {
@@ -188,31 +213,27 @@ struct MainWindowView: View {
         switch selection {
         case .feature(.screenshot):
             CaptureFeatureView(feature: modules.capture)
-                .padding(.horizontal, PanelLayout.contentInset)
                 .padding(.top, 16)
-                .padding(.bottom, 12)
         case .feature(.speech):
             SpeechFeatureView(feature: modules.speech)
-                .padding(.horizontal, PanelLayout.contentInset)
                 .padding(.top, 16)
-                .padding(.bottom, 12)
         case .feature(.peripheralSharing):
             ScrollView {
                 PeripheralSharingFeatureView(feature: modules.sharing)
                     .padding(.horizontal, PanelLayout.contentInset)
                     .padding(.vertical, 16)
             }
+            .scrollContentBackground(.hidden)
         case .feature(.wirelessMic):
             WirelessMicrophoneFeatureView(feature: modules.wirelessMic)
-                .padding(.horizontal, PanelLayout.contentInset)
                 .padding(.top, 16)
-                .padding(.bottom, 12)
         case .feature(.proxy):
             ScrollView {
                 SingBoxFeatureView(feature: modules.proxy)
                     .padding(.horizontal, PanelLayout.contentInset)
                     .padding(.vertical, 16)
             }
+            .scrollContentBackground(.hidden)
         case .feature(.shortcuts):
             ShortcutsWorkspaceView()
         case .permissions:
@@ -229,6 +250,7 @@ private struct IconRailItem: View {
     let isSelected: Bool
     let isActive: Bool
     var hasAttention: Bool = false
+    let namespace: Namespace.ID
     let action: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var hovered = false
@@ -267,24 +289,27 @@ private struct IconRailItem: View {
     @ViewBuilder
     private func selectionBackdrop(shape: RoundedRectangle) -> some View {
         if isSelected {
-            if #available(macOS 26.0, *), !reduceTransparency {
-                shape
-                    .fill(Color.primary.opacity(0.10))
-                    .glassEffect(.regular.interactive(), in: shape)
-            } else {
-                shape
-                    .fill(Color.primary.opacity(0.14))
-                    .overlay {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.28), Color.primary.opacity(0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.75
-                        )
-                    }
+            Group {
+                if #available(macOS 26.0, *), !reduceTransparency {
+                    shape
+                        .fill(Color.primary.opacity(0.10))
+                        .glassEffect(.regular.interactive(), in: shape)
+                } else {
+                    shape
+                        .fill(Color.primary.opacity(0.14))
+                        .overlay {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.28), Color.primary.opacity(0.08)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.75
+                            )
+                        }
+                }
             }
+            .matchedGeometryEffect(id: "rail.selection", in: namespace)
         } else if hovered {
             shape.fill(Color.primary.opacity(0.07))
         }

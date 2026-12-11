@@ -29,7 +29,7 @@ package extension EnvironmentValues {
     }
 }
 
-/// Unified native Liquid Glass scroll container used by galleries.
+/// Unified Liquid Glass scroll container used by galleries.
 package struct PanelGalleryScroll<Content: View>: View {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
@@ -42,10 +42,11 @@ package struct PanelGalleryScroll<Content: View>: View {
     }
 
     package var body: some View {
+        let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         ScrollView {
             content
                 .padding(.leading, leadingInset)
-                .padding(.trailing, trailingInset)
+                .padding(.trailing, max(trailingInset - scrollerWidth, 12))
         }
         .scrollContentBackground(.hidden)
         .panelHideTopScrollEdgeEffect()
@@ -53,8 +54,8 @@ package struct PanelGalleryScroll<Content: View>: View {
     }
 }
 
-/// Applies native macOS floating overlay scrollbars with transparent tracks so every
-/// ScrollView, Form, and List in the window shares the exact same Liquid Glass scrollbar look.
+/// Applies a unified, edge-aligned, non-collapsing Liquid Glass scrollbar (zero black track)
+/// to every ScrollView, Form, and List inside the window.
 package extension View {
     func panelUnifiedOverlayScrollbar() -> some View {
         background {
@@ -101,14 +102,97 @@ struct PanelUnifiedScrollChrome: NSViewRepresentable {
         static func configureScrollViews(in view: NSView) {
             if let scroll = view as? NSScrollView {
                 if scroll.drawsBackground { scroll.drawsBackground = false }
-                if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
-                if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
-                if scroll.scrollerKnobStyle != .default { scroll.scrollerKnobStyle = .default }
+                // Legacy non-collapsing scroller reserves a dedicated edge column so
+                // scrollbars sit at the exact same right-edge position across all panels
+                // and never overlap content, while PanelGlassScroller replaces the black
+                // default track with a translucent Liquid Glass capsule.
+                if scroll.scrollerStyle != .legacy { scroll.scrollerStyle = .legacy }
+                if scroll.autohidesScrollers { scroll.autohidesScrollers = false }
+                if let current = scroll.verticalScroller, !(current is PanelGlassScroller) {
+                    let scroller = PanelGlassScroller(frame: current.frame)
+                    scroller.controlSize = .regular
+                    scroll.verticalScroller = scroller
+                }
             }
             for subview in view.subviews {
                 configureScrollViews(in: subview)
             }
         }
+    }
+}
+
+final class PanelGlassScroller: NSScroller {
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+
+    override var isOpaque: Bool { false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+        needsDisplay = true
+    }
+
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+        // Intentionally empty: suppresses AppKit's opaque black/gray legacy track.
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard isEnabled, knobProportion > 0, knobProportion < 1 else { return }
+        let slot = rect(for: .knobSlot).insetBy(dx: 0, dy: 6)
+        let knob = rect(for: .knob).insetBy(dx: 0, dy: 2)
+        let width: CGFloat = min(8, slot.width, knob.width)
+        guard width > 0 else { return }
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let trackAlpha: CGFloat = increasedContrast ? 0.16 : 0.065
+            let trackRimAlpha: CGFloat = increasedContrast ? 0.24 : 0.12
+            let knobAlpha: CGFloat = increasedContrast ? 0.78 : (isHovered ? 0.56 : 0.36)
+            let knobRimAlpha: CGFloat = increasedContrast ? 0.45 : (isHovered ? 0.34 : 0.22)
+
+            drawGlassCapsule(in: slot, width: width, fillAlpha: trackAlpha, rimAlpha: trackRimAlpha)
+            drawGlassCapsule(in: knob, width: width, fillAlpha: knobAlpha, rimAlpha: knobRimAlpha)
+        }
+    }
+
+    private func drawGlassCapsule(in rect: NSRect, width: CGFloat, fillAlpha: CGFloat, rimAlpha: CGFloat) {
+        guard rect.height > width else { return }
+        let shape = NSRect(
+            x: rect.midX - width / 2,
+            y: rect.minY,
+            width: width,
+            height: rect.height
+        )
+        let radius = width / 2
+        let path = NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius)
+        NSColor.labelColor.withAlphaComponent(fillAlpha).setFill()
+        path.fill()
+
+        let strokeShape = shape.insetBy(dx: 0.25, dy: 0.25)
+        let strokePath = NSBezierPath(roundedRect: strokeShape, xRadius: max(0, radius - 0.25), yRadius: max(0, radius - 0.25))
+        strokePath.lineWidth = 0.5
+        NSColor.white.withAlphaComponent(rimAlpha).setStroke()
+        strokePath.stroke()
     }
 }
 

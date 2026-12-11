@@ -50,6 +50,7 @@ private struct WirelessMicrophoneView: View {
                 Picker("无线麦功能", selection: $page) {
                     ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
+                .padding(.horizontal, PanelLayout.contentInset)
                 ScrollViewReader { scrolling in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -75,8 +76,12 @@ private struct WirelessMicrophoneView: View {
                             case .stats: XiaomiUsageView(journal: controller.journal)
                             case .history: XiaomiHistoryView(journal: controller.journal, clients: controller.agentAccess, recordings: controller.recordings, controls: controls, report: reportError)
                             }
-                        }.padding(.bottom, 12)
+                        }
+                        .padding(.horizontal, PanelLayout.contentInset)
+                        .padding(.bottom, 16)
                     }
+                    .scrollContentBackground(.hidden)
+                    .panelUnifiedOverlayScrollbar()
                     .onChange(of: gesture) { _, _ in if page == .mapping { scrolling.scrollTo("editor", anchor: .top) } }
                 }
             }
