@@ -19,12 +19,7 @@ package struct SpeechFeatureView: View {
     package var body: some View {
         let controller = feature.controller(in: store)
         VStack(alignment: .leading, spacing: 14) {
-            Picker("语音听写", selection: $page) {
-                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, PanelLayout.contentInset)
+            FeatureTabBar("语音听写", selection: $page)
 
             Group {
                 switch page {

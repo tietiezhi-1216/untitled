@@ -43,7 +43,8 @@ struct UntitledApp: App {
 
         Settings {
             SettingsWorkspaceView(permissions: store.permissions)
-                .frame(width: 580, height: 420)
+                .environmentObject(store)
+                .frame(width: 580, height: 500)
         }
 
         MenuBarExtra(HostInfo.name, systemImage: "scribble") {
