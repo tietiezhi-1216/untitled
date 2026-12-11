@@ -10,6 +10,17 @@ enum WorkspaceDestination: Hashable {
     case feature(FeatureID)
     case permissions
     case settings
+
+    var railOrder: Int {
+        switch self {
+        case .feature(let feature):
+            FeatureID.allCases.firstIndex(of: feature) ?? 0
+        case .permissions:
+            FeatureID.allCases.count
+        case .settings:
+            FeatureID.allCases.count + 1
+        }
+    }
 }
 
 /// Option C: Calm, focused main window with narrow vertical icon-only rail.
@@ -18,18 +29,52 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .verticalSlide
     @Namespace private var railNamespace
     @Binding var selection: WorkspaceDestination
+    @ViewState private var transitionForward = true
     let modules: AppModules
+
+    private var effectiveTransition: PageTransitionStyle {
+        reduceMotion ? .none : transitionStyle
+    }
 
     private func select(_ destination: WorkspaceDestination) {
         guard selection != destination else { return }
-        if reduceMotion {
+        transitionForward = destination.railOrder >= selection.railOrder
+        switch effectiveTransition {
+        case .none:
             selection = destination
-        } else {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+        case .instantRail:
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
                 selection = destination
             }
+        case .verticalSlide, .horizontalPush, .springLift:
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                selection = destination
+            }
+        }
+    }
+
+    private var contentTransition: AnyTransition {
+        switch effectiveTransition {
+        case .verticalSlide:
+            .asymmetric(
+                insertion: .move(edge: transitionForward ? .bottom : .top),
+                removal: .move(edge: transitionForward ? .top : .bottom)
+            )
+        case .horizontalPush:
+            .asymmetric(
+                insertion: .move(edge: transitionForward ? .trailing : .leading),
+                removal: .move(edge: transitionForward ? .leading : .trailing)
+            )
+        case .springLift:
+            .asymmetric(
+                insertion: .scale(scale: 0.982, anchor: .center).combined(with: .offset(y: 12)),
+                removal: .identity
+            )
+        case .instantRail, .none:
+            .identity
         }
     }
 
@@ -134,20 +179,22 @@ struct MainWindowView: View {
         VStack(alignment: .leading, spacing: 0) {
             workspaceHeader
             Divider().opacity(0.35)
-            workspaceContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .id(selection)
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: 6)),
-                            removal: .opacity
-                        )
-                )
-                .panelUnifiedOverlayScrollbar()
+            ZStack(alignment: .topLeading) {
+                workspaceContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .id(selection)
+                    .transition(contentTransition)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+            .panelUnifiedOverlayScrollbar()
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: selection)
+        .animation(
+            effectiveTransition == .none || effectiveTransition == .instantRail
+                ? nil
+                : .spring(response: 0.30, dampingFraction: 0.86),
+            value: selection
+        )
     }
 
     private var workspaceHeader: some View {

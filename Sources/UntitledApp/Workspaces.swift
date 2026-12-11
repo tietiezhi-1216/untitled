@@ -281,15 +281,27 @@ struct SettingsWorkspaceView: View {
     @ObservedObject var permissions: HostPermissionCenter
     @StateObject private var softwareUpdate = HostSoftwareUpdate()
     @AppStorage("appearance") private var appearance: AppAppearance = .system
+    @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .verticalSlide
 
     var body: some View {
         Form {
-            Section("外观") {
+            Section {
                 Picker("主题", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { item in
                         Text(item.title).tag(item)
                     }
                 }
+                Picker("页面切换动画", selection: $transitionStyle) {
+                    ForEach(PageTransitionStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+            } header: {
+                Text("外观与动效")
+            } footer: {
+                Text(transitionStyle.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("软件更新") {

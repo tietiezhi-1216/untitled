@@ -77,9 +77,7 @@ package struct CaptureFeatureView: View {
                 }
             }
             .id(page)
-            .transition(.opacity)
             .panelUnifiedOverlayScrollbar()
         }
-        .animation(.easeInOut(duration: 0.18), value: page)
     }
 }
