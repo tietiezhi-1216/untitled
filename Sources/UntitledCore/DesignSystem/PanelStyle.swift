@@ -5,6 +5,12 @@ package enum PanelLayout {
     package static let coordinateSpace = "panel.content"
     package static let sidebarWidth: CGFloat = 224
     package static let iconRailWidth: CGFloat = 64
+    package static let floatingRailWidth: CGFloat = 76
+    package static let floatingRailLeadingInset: CGFloat = 10
+    package static let floatingRailTopInset: CGFloat = 8
+    package static let floatingRailBottomInset: CGFloat = 10
+    package static let floatingRailCornerRadius: CGFloat = 18
+    package static let pageHeaderHeight: CGFloat = 46
     package static let contentInset: CGFloat = 28
     package static let contentVerticalInset: CGFloat = 16
     package static let rowInset: CGFloat = 18
@@ -579,8 +585,31 @@ package struct PanelSeamlessWindowChrome: NSViewRepresentable {
     package func updateNSView(_ view: ChromeView, context: Context) { view.configure() }
 
     package final class ChromeView: NSView {
+        private var observedWindow: NSWindow?
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
         package override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            observedWindow = window
+            if let window {
+                for name in [
+                    NSWindow.didResizeNotification,
+                    NSWindow.didEndLiveResizeNotification,
+                    NSWindow.didExitFullScreenNotification,
+                    NSWindow.didBecomeKeyNotification
+                ] {
+                    NotificationCenter.default.addObserver(
+                        self,
+                        selector: #selector(repositionTrafficLights),
+                        name: name,
+                        object: window
+                    )
+                }
+            }
             configure()
             guard window != nil else { return }
             DispatchQueue.main.async { [weak self] in
@@ -588,10 +617,21 @@ package struct PanelSeamlessWindowChrome: NSViewRepresentable {
             }
         }
 
+        @objc nonisolated private func repositionTrafficLights() {
+            DispatchQueue.main.async { [weak self] in
+                self?.layoutTrafficLights()
+            }
+        }
+
         func configure() {
             guard let window else { return }
+            if !window.styleMask.contains(.fullSizeContentView) {
+                window.styleMask.insert(.fullSizeContentView)
+            }
+            if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
             if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
             if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            if !window.isMovableByWindowBackground { window.isMovableByWindowBackground = true }
             if let toolbar = window.toolbar {
                 for index in toolbar.items.indices.reversed()
                 where toolbar.items[index].itemIdentifier == .toggleSidebar {
@@ -603,6 +643,31 @@ package struct PanelSeamlessWindowChrome: NSViewRepresentable {
                    ?? splitController.splitViewItems.first {
                 if sidebarItem.canCollapse { sidebarItem.canCollapse = false }
                 if sidebarItem.isCollapsed { sidebarItem.isCollapsed = false }
+            }
+            layoutTrafficLights()
+        }
+
+        /// Horizontally centers the native traffic lights inside the floating Liquid Glass rail
+        /// while keeping them inside NSTitlebarView's native vertical bounds for reliable hit-testing.
+        private func layoutTrafficLights() {
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            let buttons: [NSButton] = [.closeButton, .miniaturizeButton, .zoomButton]
+                .compactMap { window.standardWindowButton($0) }
+            guard buttons.count == 3 else { return }
+
+            let spacing: CGFloat = 8
+            let buttonWidth = buttons[0].frame.width
+            let totalWidth = buttonWidth * 3 + spacing * 2
+            let railCenterX = PanelLayout.floatingRailLeadingInset + PanelLayout.floatingRailWidth / 2
+            let startX = round(railCenterX - totalWidth / 2)
+
+            for (index, button) in buttons.enumerated() {
+                var frame = button.frame
+                let targetX = startX + CGFloat(index) * (buttonWidth + spacing)
+                if abs(frame.origin.x - targetX) > 0.5 {
+                    frame.origin.x = targetX
+                    button.setFrameOrigin(frame.origin)
+                }
             }
         }
 

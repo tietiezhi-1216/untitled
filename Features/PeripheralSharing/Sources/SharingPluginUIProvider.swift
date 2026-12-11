@@ -15,8 +15,12 @@ package struct PeripheralSharingFeatureView: View {
 
     package var body: some View {
         let controller = feature.controller(in: store)
-        VStack(alignment: .leading, spacing: 14) {
-            FeatureTabBar("外设共享", selection: $page)
+        VStack(alignment: .leading, spacing: 10) {
+            FeaturePageHeader(
+                title: FeatureID.peripheralSharing.title,
+                summary: FeatureID.peripheralSharing.subtitle,
+                selection: $page
+            )
 
             Group {
                 switch page {

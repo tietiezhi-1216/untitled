@@ -12,7 +12,22 @@ struct ShortcutsWorkspaceView: View {
     }
 
     var body: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 8) {
+            FeaturePageHeader(
+                title: FeatureID.shortcuts.title,
+                summary: FeatureID.shortcuts.subtitle
+            ) {
+                Button {
+                    isCreatingNew = true
+                    editingCommand = AppCommand(featureID: .shortcuts, title: "", action: .openApplication)
+                } label: {
+                    Label("新建指令", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+            }
+
+            Form {
             Section {
                 Toggle(
                     "暂停全部全局快捷键",
@@ -114,6 +129,7 @@ struct ShortcutsWorkspaceView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .panelUnifiedOverlayScrollbar()
+        }
         .sheet(item: $editingCommand) { command in
             CommandEditor(
                 featureID: .shortcuts,
@@ -130,7 +146,21 @@ struct PermissionsWorkspaceView: View {
     @ObservedObject var permissions: HostPermissionCenter
 
     var body: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 8) {
+            FeaturePageHeader(
+                title: "系统权限",
+                summary: "集中管理 macOS 系统授权，所有模块按需检查与触发"
+            ) {
+                Button {
+                    Task { await permissions.refreshForDisplay() }
+                } label: {
+                    Label("刷新状态", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+
+            Form {
             if let request = permissions.pendingRequest {
                 Section {
                     let missing = request.permissions.contains { permissions.status($0) != .authorized }
@@ -155,6 +185,7 @@ struct PermissionsWorkspaceView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .panelUnifiedOverlayScrollbar()
+        }
         .task { await permissions.refreshForDisplay() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissions.refreshForDisplay() }
@@ -220,12 +251,21 @@ private struct PermissionRowView: View {
 struct SettingsWorkspaceView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject var permissions: HostPermissionCenter
+    var showsHeader: Bool = true
     @StateObject private var softwareUpdate = HostSoftwareUpdate()
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .verticalSlide
 
     var body: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 8) {
+            if showsHeader {
+                FeaturePageHeader(
+                    title: "设置",
+                    summary: "功能模块开关、外观动效与软件更新"
+                )
+            }
+
+            Form {
             Section {
                 ForEach(FeatureID.allCases) { feature in
                     HStack(spacing: 12) {
@@ -297,5 +337,6 @@ struct SettingsWorkspaceView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .panelUnifiedOverlayScrollbar()
+        }
     }
 }

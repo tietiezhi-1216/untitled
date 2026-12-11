@@ -430,8 +430,12 @@ package struct SingBoxFeatureView: View {
     package init(feature: SingBoxFeature) { self.feature = feature }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            FeatureTabBar("网络代理", selection: $page)
+        VStack(alignment: .leading, spacing: 10) {
+            FeaturePageHeader(
+                title: FeatureID.proxy.title,
+                summary: FeatureID.proxy.subtitle,
+                selection: $page
+            )
 
             Group {
                 switch page {

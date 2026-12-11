@@ -18,8 +18,12 @@ package struct SpeechFeatureView: View {
 
     package var body: some View {
         let controller = feature.controller(in: store)
-        VStack(alignment: .leading, spacing: 14) {
-            FeatureTabBar("语音听写", selection: $page)
+        VStack(alignment: .leading, spacing: 10) {
+            FeaturePageHeader(
+                title: FeatureID.speech.title,
+                summary: FeatureID.speech.subtitle,
+                selection: $page
+            )
 
             Group {
                 switch page {
