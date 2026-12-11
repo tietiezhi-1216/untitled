@@ -351,6 +351,8 @@ struct ScreenshotSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .panelUnifiedOverlayScrollbar()
         .onAppear { key = CaptureKeychain.read() }
     }
 }

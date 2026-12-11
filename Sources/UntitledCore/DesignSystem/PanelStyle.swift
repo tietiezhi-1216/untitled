@@ -29,9 +29,8 @@ package extension EnvironmentValues {
     }
 }
 
-/// Shared, always-visible scroll indicator for the two main galleries.
+/// Unified native Liquid Glass scroll container used by galleries.
 package struct PanelGalleryScroll<Content: View>: View {
-    private static var indicatorInset: CGFloat { 8 }
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     let content: Content
@@ -43,101 +42,73 @@ package struct PanelGalleryScroll<Content: View>: View {
     }
 
     package var body: some View {
-        let edge = Self.indicatorInset
-        let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         ScrollView {
             content
                 .padding(.leading, leadingInset)
-                // AppKit already reserves the indicator's width. Leave room for
-                // its inward shift plus a gap without narrowing the grid twice.
-                .padding(.trailing, max(trailingInset - scrollerWidth, edge + 8))
-                .background(alignment: .topTrailing) {
-                    PanelGalleryScrollIndicator()
-                        .frame(width: 0, height: 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+                .padding(.trailing, trailingInset)
         }
         .scrollContentBackground(.hidden)
         .panelHideTopScrollEdgeEffect()
-        .contentMargins(.all, EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: edge), for: .scrollIndicators)
+        .panelUnifiedOverlayScrollbar()
     }
 }
 
-struct PanelGalleryScrollIndicator: NSViewRepresentable {
+/// Applies native macOS floating overlay scrollbars with transparent tracks so every
+/// ScrollView, Form, and List in the window shares the exact same Liquid Glass scrollbar look.
+package extension View {
+    func panelUnifiedOverlayScrollbar() -> some View {
+        background {
+            PanelUnifiedScrollChrome()
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+struct PanelUnifiedScrollChrome: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor { Anchor() }
-    func updateNSView(_ anchor: Anchor, context: Context) { anchor.installScroller() }
+    func updateNSView(_ anchor: Anchor, context: Context) { anchor.apply() }
 
     final class Anchor: NSView {
-        private weak var configuredScrollView: NSScrollView?
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            configuredScrollView = nil
-            let notifications = NotificationCenter.default
-            let name = NSScroller.preferredScrollerStyleDidChangeNotification
-            notifications.removeObserver(self, name: name, object: nil)
+            NotificationCenter.default.removeObserver(self)
             guard window != nil else { return }
-            notifications.addObserver(self, selector: #selector(scrollerPreferenceChanged), name: name, object: nil)
-            installScroller()
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(reapply),
+                name: NSScroller.preferredScrollerStyleDidChangeNotification,
+                object: nil
+            )
+            apply()
         }
 
-        @objc nonisolated private func scrollerPreferenceChanged() {
-            DispatchQueue.main.async { [weak self] in
-                self?.configuredScrollView = nil
-                self?.installScroller()
+        override func layout() {
+            super.layout()
+            apply()
+        }
+
+        @objc nonisolated private func reapply() {
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        }
+
+        func apply() {
+            guard let root = window?.contentView else { return }
+            Self.configureScrollViews(in: root)
+        }
+
+        static func configureScrollViews(in view: NSView) {
+            if let scroll = view as? NSScrollView {
+                if scroll.drawsBackground { scroll.drawsBackground = false }
+                if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+                if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+                if scroll.scrollerKnobStyle != .default { scroll.scrollerKnobStyle = .default }
+            }
+            for subview in view.subviews {
+                configureScrollViews(in: subview)
             }
         }
-
-        func installScroller() {
-            guard window != nil, let scroll = enclosingScrollView else { return }
-            if scroll === configuredScrollView,
-               scroll.verticalScroller is PanelGalleryScroller,
-               scroll.scrollerStyle == .legacy,
-               !scroll.autohidesScrollers,
-               !scroll.drawsBackground {
-                return
-            }
-            if scroll.drawsBackground { scroll.drawsBackground = false }
-            // Non-overlay scrollers do not fade. Scope this choice to the
-            // gallery, without writing the system scroll-bar preference.
-            if scroll.scrollerStyle != .legacy { scroll.scrollerStyle = .legacy }
-            if scroll.autohidesScrollers { scroll.autohidesScrollers = false }
-            if let current = scroll.verticalScroller, !(current is PanelGalleryScroller) {
-                let scroller = PanelGalleryScroller(frame: current.frame)
-                scroller.controlSize = .regular
-                scroll.verticalScroller = scroller
-            }
-            configuredScrollView = scroll
-        }
-    }
-}
-
-final class PanelGalleryScroller: NSScroller {
-    override var isOpaque: Bool { false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // AppKit disables the scroller when there is no content to scroll.
-        guard isEnabled, knobProportion > 0, knobProportion < 1 else { return }
-        let slot = rect(for: .knobSlot)
-        let knob = rect(for: .knob)
-        // The App Store reference has one 11-point column for both pills.
-        // Limit drawing only; AppKit still owns the native hit areas.
-        let width = min(11, slot.width, knob.width)
-        guard width > 0 else { return }
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            fillCapsule(slot, width: width, opacity: increasedContrast ? 0.16 : 0.047)
-            fillCapsule(knob, width: width, opacity: increasedContrast ? 0.8 : 0.55)
-        }
-    }
-
-    private func fillCapsule(_ rect: NSRect, width: CGFloat, opacity: CGFloat) {
-        guard !rect.isEmpty else { return }
-        let shape = rect.insetBy(dx: (rect.width - width) / 2, dy: 0)
-        let radius = min(shape.width, shape.height) / 2
-        NSColor.labelColor.withAlphaComponent(opacity).setFill()
-        NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
     }
 }
 
