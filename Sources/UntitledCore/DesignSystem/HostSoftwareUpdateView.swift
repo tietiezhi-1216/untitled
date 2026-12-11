@@ -51,9 +51,8 @@ package struct HostSoftwareUpdateView: View {
             Link("发布记录", destination: HostInfo.repository.appendingPathComponent("releases"))
                 .font(.caption)
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
         .accessibilityIdentifier("host.softwareUpdate")
         .onChange(of: update.report) { _, _ in showingNotes = false }
         .onDisappear { update.cancel(); showingNotes = false }

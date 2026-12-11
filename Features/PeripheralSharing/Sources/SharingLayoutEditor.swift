@@ -98,7 +98,7 @@ struct SharingLayoutEditor: View {
             }
         }
         .padding(min(12, min(width, height) / 4)).frame(width: width, height: height).clipped()
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? Color.accentColor : .secondary.opacity(0.35), lineWidth: active ? 2 : 1))
         .shadow(color: .black.opacity(dragStart == nil ? 0.04 : 0.13), radius: dragStart == nil ? 2 : 10, y: 3)
         .panelRegion(local ? "sharing.layout.local" : "sharing.layout.remote")

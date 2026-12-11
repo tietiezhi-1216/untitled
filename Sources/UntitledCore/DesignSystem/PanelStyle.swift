@@ -69,9 +69,11 @@ package extension View {
 
 struct PanelUnifiedScrollChrome: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor { Anchor() }
-    func updateNSView(_ anchor: Anchor, context: Context) { anchor.apply() }
+    func updateNSView(_ anchor: Anchor, context: Context) { anchor.scheduleApply() }
 
     final class Anchor: NSView {
+        private var applyScheduled = false
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
@@ -82,16 +84,21 @@ struct PanelUnifiedScrollChrome: NSViewRepresentable {
                 name: NSScroller.preferredScrollerStyleDidChangeNotification,
                 object: nil
             )
-            apply()
-        }
-
-        override func layout() {
-            super.layout()
-            apply()
+            scheduleApply()
         }
 
         @objc nonisolated private func reapply() {
-            DispatchQueue.main.async { [weak self] in self?.apply() }
+            DispatchQueue.main.async { [weak self] in self?.scheduleApply() }
+        }
+
+        func scheduleApply() {
+            guard !applyScheduled else { return }
+            applyScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.applyScheduled = false
+                self.apply()
+            }
         }
 
         func apply() {
