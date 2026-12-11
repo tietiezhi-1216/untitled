@@ -52,23 +52,34 @@ package struct CaptureFeatureView: View {
                 .controlSize(.regular)
                 .disabled(!store.isEnabled(.screenshot) || (capture.busy && !capture.isRecording))
             }
+            .padding(.horizontal, PanelLayout.contentInset)
 
-            switch page {
-            case .history:
-                CaptureHistoryView(capture: capture, showSummary: true)
-            case .pins:
-                CapturePinsView(manager: capture.pinManager)
-            case .shortcuts:
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        CaptureGlobalShortcutSettingsView(feature: feature)
-                        CaptureLocalShortcutSettingsView()
+            Group {
+                switch page {
+                case .history:
+                    CaptureHistoryView(capture: capture, showSummary: true)
+                        .environment(\.pluginContentHasInsets, false)
+                case .pins:
+                    CapturePinsView(manager: capture.pinManager)
+                        .environment(\.pluginContentHasInsets, false)
+                case .shortcuts:
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            CaptureGlobalShortcutSettingsView(feature: feature)
+                            CaptureLocalShortcutSettingsView()
+                        }
+                        .padding(.horizontal, PanelLayout.contentInset)
+                        .padding(.bottom, 16)
                     }
-                    .padding(.bottom, 16)
+                    .scrollContentBackground(.hidden)
+                case .options:
+                    ScreenshotSettingsView(mouse: capture.globalMouse, capture: capture, showLocalShortcuts: false)
                 }
-            case .options:
-                ScreenshotSettingsView(mouse: capture.globalMouse, capture: capture, showLocalShortcuts: false)
             }
+            .id(page)
+            .transition(.opacity)
+            .panelUnifiedOverlayScrollbar()
         }
+        .animation(.easeInOut(duration: 0.18), value: page)
     }
 }
