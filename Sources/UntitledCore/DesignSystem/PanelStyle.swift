@@ -25,8 +25,6 @@ private struct ContentHasInsetsKey: EnvironmentKey { static let defaultValue = t
 private struct TrailingScrollGutterKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
 private struct TopSafeAreaInsetKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
 private struct BodyTransitionStyleKey: EnvironmentKey { static let defaultValue: PageTransitionStyle = .fade }
-private struct BodyTransitionForwardKey: EnvironmentKey { static let defaultValue = true }
-private struct BodyTransitionTriggerKey: EnvironmentKey { static let defaultValue = 0 }
 
 package extension EnvironmentValues {
     var pluginContentHasInsets: Bool {
@@ -44,14 +42,6 @@ package extension EnvironmentValues {
     var panelBodyTransitionStyle: PageTransitionStyle {
         get { self[BodyTransitionStyleKey.self] }
         set { self[BodyTransitionStyleKey.self] = newValue }
-    }
-    var panelBodyTransitionForward: Bool {
-        get { self[BodyTransitionForwardKey.self] }
-        set { self[BodyTransitionForwardKey.self] = newValue }
-    }
-    var panelBodyTransitionTrigger: Int {
-        get { self[BodyTransitionTriggerKey.self] }
-        set { self[BodyTransitionTriggerKey.self] = newValue }
     }
 }
 

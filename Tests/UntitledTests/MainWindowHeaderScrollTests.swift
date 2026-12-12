@@ -209,9 +209,19 @@ struct MainWindowHeaderScrollTests {
         }
     }
 
-    @Test func fadeIsFirstAndDefaultPageTransitionStyle() {
-        #expect(PageTransitionStyle.allCases.first == .fade)
+    @Test func fadeIsDefaultAndLegacySlidePreferencesFallBackToFade() {
+        #expect(PageTransitionStyle.allCases == [.fade, .instantRail, .none])
         #expect(PageTransitionStyle.fade.title == "淡入淡出")
+        for legacy in ["verticalSlide", "horizontalPush", "springLift"] {
+            #expect(PageTransitionStyle(rawValue: legacy) == nil)
+        }
+
+        let suiteName = "PageTransitionStyleFallback-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("verticalSlide", forKey: "pageTransitionStyle")
+        let storage = AppStorage(wrappedValue: PageTransitionStyle.fade, "pageTransitionStyle", store: defaults)
+        #expect(storage.wrappedValue == .fade)
     }
 
     @Test func historyTabOmitsRedundantHistoryTitleAndShowsInlineStatus() async throws {

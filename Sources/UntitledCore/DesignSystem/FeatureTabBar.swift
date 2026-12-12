@@ -6,11 +6,6 @@ import SwiftUI
 /// behind the translucent header or intercepting clicks on header tabs and action buttons.
 package struct FeaturePageScaffold<Header: View, Content: View>: View {
     @Environment(\.panelTopSafeAreaInset) private var topSafeAreaInset
-    @Environment(\.panelBodyTransitionStyle) private var transitionStyle
-    @Environment(\.panelBodyTransitionForward) private var transitionForward
-    @Environment(\.panelBodyTransitionTrigger) private var transitionTrigger
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var bodySettled = false
     private let spacing: CGFloat
     private let header: Header
     private let content: Content
@@ -29,44 +24,6 @@ package struct FeaturePageScaffold<Header: View, Content: View>: View {
         max(PanelLayout.pageHeaderHeight + spacing, topSafeAreaInset + 2)
     }
 
-    private var usesGeometricEntry: Bool {
-        guard !reduceMotion, transitionTrigger > 0 else { return false }
-        switch transitionStyle {
-        case .verticalSlide, .horizontalPush, .springLift:
-            return true
-        case .fade, .instantRail, .none:
-            return false
-        }
-    }
-
-    private var entryOffset: CGSize {
-        guard usesGeometricEntry, !bodySettled else { return .zero }
-        switch transitionStyle {
-        case .verticalSlide:
-            return CGSize(width: 0, height: transitionForward ? 18 : -18)
-        case .horizontalPush:
-            return CGSize(width: transitionForward ? 24 : -24, height: 0)
-        case .springLift:
-            return CGSize(width: 0, height: 12)
-        case .fade, .instantRail, .none:
-            return .zero
-        }
-    }
-
-    private var entryScale: CGFloat {
-        guard usesGeometricEntry, !bodySettled, transitionStyle == .springLift else { return 1 }
-        return 0.985
-    }
-
-    private var entryAnimation: Animation {
-        switch transitionStyle {
-        case .springLift:
-            .spring(response: 0.24, dampingFraction: 0.88)
-        default:
-            .spring(response: 0.22, dampingFraction: 0.90)
-        }
-    }
-
     package var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -76,22 +33,10 @@ package struct FeaturePageScaffold<Header: View, Content: View>: View {
 
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .scaleEffect(entryScale, anchor: .center)
-                .offset(entryOffset)
                 .clipped()
                 .panelHideTopScrollEdgeEffect()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear {
-            if usesGeometricEntry {
-                bodySettled = false
-                withAnimation(entryAnimation) {
-                    bodySettled = true
-                }
-            } else {
-                bodySettled = true
-            }
-        }
     }
 }
 
@@ -114,7 +59,7 @@ package struct FeatureTabContent<Page: Hashable, Content: View>: View {
     }
 
     private var shouldFade: Bool {
-        !reduceMotion && transitionStyle != .none && transitionStyle != .instantRail
+        !reduceMotion && transitionStyle == .fade
     }
 
     package var body: some View {
@@ -127,7 +72,7 @@ package struct FeatureTabContent<Page: Hashable, Content: View>: View {
                 fadeTask = nil
                 if target == displayedPage {
                     if opacity < 1 {
-                        withAnimation(.easeOut(duration: 0.12)) {
+                        withAnimation(.easeOut(duration: 0.14)) {
                             opacity = 1
                         }
                     }
@@ -143,17 +88,20 @@ package struct FeatureTabContent<Page: Hashable, Content: View>: View {
                     return
                 }
                 fadeTask = Task { @MainActor in
-                    withAnimation(.easeIn(duration: 0.07)) {
+                    withAnimation(.easeIn(duration: 0.095)) {
                         opacity = 0
                     }
-                    try? await Task.sleep(for: .milliseconds(70))
+                    try? await Task.sleep(for: .milliseconds(95))
                     guard !Task.isCancelled else { return }
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
                         displayedPage = target
                     }
-                    withAnimation(.easeOut(duration: 0.13)) {
+                    // Commit one display frame at opacity 0 so the newly mounted tab fades in smoothly.
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
                         opacity = 1
                     }
                     fadeTask = nil
