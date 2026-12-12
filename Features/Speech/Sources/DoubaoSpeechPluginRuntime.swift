@@ -62,6 +62,7 @@ extension ActionKind {
             return self.registerEscape(gesture: gesture, in: host, cancel: cancel)
         }
         _controller = controller
+        controller.syncWeChatStandby()
         return controller
     }
 
@@ -88,6 +89,8 @@ extension ActionKind {
 
     package func receive(_ event: FeatureRuntimeEvent, in host: AppStore) {
         switch event {
+        case .didLaunch:
+            syncStandbyIfNeeded(in: host)
         case .didReloadShortcuts, .shortcutPolicyChanged:
             _controller?.refreshEscapeShortcut()
         default: break
@@ -95,19 +98,34 @@ extension ActionKind {
     }
 
     package func didSetEnabled(_ enabled: Bool, in host: AppStore) {
-        if !enabled {
+        if enabled {
+            syncStandbyIfNeeded(in: host)
+        } else {
             _controller?.cancel(message: "语音听写已停用。")
+            _controller?.teardownWeChatStandby()
+            WeChatASRStandbyCoordinator.shared.teardown(clearCredentials: true)
             WeChatASRSessionCache.shared.clear()
         }
     }
 
     package func prepareForQuit() async -> Bool {
         _controller?.cancel(message: "应用正在退出，听写已停止。")
+        _controller?.teardownWeChatStandby()
+        await WeChatASRStandbyCoordinator.shared.teardownAndWait(clearCredentials: true)
         WeChatASRSessionCache.shared.clear()
         if let history = _controller?.history {
             await history.finishPendingIO()
         }
         return true
+    }
+
+    private func syncStandbyIfNeeded(in host: AppStore) {
+        guard host.isEnabled(.speech) else { return }
+        if let existing = _controller {
+            existing.syncWeChatStandby()
+        } else if DictationPreferences.loadsWeChatFastWake(at: preferencesURL(in: host)) {
+            _ = controller(in: host)
+        }
     }
 
     package func shortcutGesture(for command: AppCommand, channel: FeatureShortcutChannel, in host: AppStore) -> FeatureShortcutGesture? {

@@ -1142,6 +1142,109 @@ import UntitledCore
         #expect(dependencies.sessions.map(\.cancelled) == [1, 1])
     }
 
+    @Test @MainActor func wechatFastWakeDefaultsOffAndTracksLaunchToggleProviderDisableAndQuit() async throws {
+        @MainActor final class FakeStandby: WeChatStandbyControlling {
+            var status: WeChatStandbyStatus = .off
+            var onStatusChange: ((WeChatStandbyStatus) -> Void)?
+            var updates: [Bool] = []
+            var teardowns: [Bool] = []
+
+            func update(enabled: Bool) {
+                updates.append(enabled)
+                let next: WeChatStandbyStatus = enabled ? .ready : .off
+                if status != next {
+                    status = next
+                    onStatusChange?(next)
+                }
+            }
+
+            func teardown(clearCredentials: Bool) {
+                teardowns.append(clearCredentials)
+                if status != .off {
+                    status = .off
+                    onStatusChange?(.off)
+                }
+            }
+        }
+
+        // Legacy JSON without wechatFastWake must never silently opt in.
+        let legacy = Data(#"{"maximumSeconds":60,"provider":"wechat"}"#.utf8)
+        let decoded = try JSONDecoder().decode(DictationPreferences.self, from: legacy)
+        #expect(decoded == .init(maximumSeconds: 60, provider: .wechat, wechatFastWake: false))
+
+        let folder = temporary()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let deps = Dependencies()
+        let standby1 = FakeStandby()
+        var factoryCalls = 0
+
+        let speech1 = SpeechFeature(factory: { url in
+            factoryCalls += 1
+            return deps.controller(preferencesURL: url, wechatStandby: standby1)
+        })
+        let store1 = AppStore(
+            runtime: FeatureRuntimeRegistry([speech1]),
+            directory: folder,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: .init(register: { _, _ in {} })
+        )
+        // Fresh Doubao install: launch must not instantiate controller or pre-warm WeChat.
+        await store1.launch(arguments: [])
+        #expect(factoryCalls == 0 && standby1.updates.isEmpty)
+
+        // Enable WeChat + fast-wake in preferences: standby turns on and propagates status.
+        let controller1 = speech1.controller(in: store1)
+        #expect(controller1.wechatStandbyStatus == .off)
+        var settings = controller1.preferences
+        settings.provider = .wechat
+        settings.wechatFastWake = true
+        try controller1.savePreferences(settings)
+        #expect(standby1.updates.last == true && controller1.wechatStandbyStatus == .ready)
+        #expect(deps.microphones.isEmpty && deps.sessions.isEmpty)
+
+        // Switching to Doubao immediately tears down WeChat standby and credentials.
+        settings.provider = .doubao
+        try controller1.savePreferences(settings)
+        #expect(standby1.teardowns.last == true && controller1.wechatStandbyStatus == .off)
+
+        // Turn WeChat + fast-wake back on and verify restart auto-warms on .didLaunch without opening UI or mic.
+        settings.provider = .wechat
+        settings.wechatFastWake = true
+        try controller1.savePreferences(settings)
+        #expect(standby1.updates.last == true)
+        #expect(await store1.prepareForQuit())
+        #expect(standby1.teardowns.last == true && controller1.wechatStandbyStatus == .off)
+
+        let standby2 = FakeStandby()
+        var factoryCalls2 = 0
+        let speech2 = SpeechFeature(factory: { url in
+            factoryCalls2 += 1
+            return deps.controller(preferencesURL: url, wechatStandby: standby2)
+        })
+        let store2 = AppStore(
+            runtime: FeatureRuntimeRegistry([speech2]),
+            directory: folder,
+            permissions: permissionCenter(),
+            ordinaryHotKeyDriver: .init(register: { _, _ in {} })
+        )
+        await store2.launch(arguments: [])
+        #expect(factoryCalls2 == 1 && standby2.updates.last == true && deps.microphones.isEmpty)
+
+        // Disabling Speech immediately tears down standby; re-enabling restores it.
+        store2.setEnabled(.speech, false)
+        #expect(standby2.teardowns.last == true && speech2.controller(in: store2).wechatStandbyStatus == .off)
+
+        store2.setEnabled(.speech, true)
+        #expect(standby2.updates.last == true && speech2.controller(in: store2).wechatStandbyStatus == .ready)
+
+        // Turning off fast-wake toggle disables standby cleanly.
+        var offSettings = speech2.controller(in: store2).preferences
+        offSettings.wechatFastWake = false
+        try speech2.controller(in: store2).savePreferences(offSettings)
+        #expect(standby2.updates.last == false && speech2.controller(in: store2).wechatStandbyStatus == .off)
+        #expect(await store2.prepareForQuit())
+    }
+
     @Test @MainActor func historyKeepsTheNewestHundredAcrossRestartAndCopiesTheFullText() async throws {
         let root = temporary(), prefs = root.appendingPathComponent("test.dictation.json")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1257,7 +1360,11 @@ import UntitledCore
         var focusNotExposed = false, secure = false, unsupported = false, suspendStart = false
         var startDelay: Duration = .zero
         var recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4)
-        func controller(preferencesURL: URL? = nil, showsHUD: Bool = false) -> DoubaoDictationController {
+        func controller(
+            preferencesURL: URL? = nil,
+            showsHUD: Bool = false,
+            wechatStandby: (any WeChatStandbyControlling)? = nil
+        ) -> DoubaoDictationController {
             let controller = DoubaoDictationController(preferencesURL: preferencesURL, showsHUD: showsHUD, recognitionBudget: recognitionBudget, deliveryBudget: deliveryBudget, makeSession: { [self] provider in
                 providers.append(provider)
                 let session = Session(); session.suspendStart = suspendStart; session.startDelay = startDelay; sessions.append(session); return session
@@ -1275,7 +1382,7 @@ import UntitledCore
                     guard foreground == pid, pasteWindow == window else { return .notAttempted }
                     pastes.append((text, pid)); return .sent
                 }
-            })
+            }, wechatStandby: wechatStandby)
             controller.hasInsertionAccess = { [self] in insertionChecks += 1; return insertionAccess }
             return controller
         }

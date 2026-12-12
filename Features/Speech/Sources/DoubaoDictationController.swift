@@ -25,20 +25,33 @@ struct DictationPreferences: Codable, Equatable, Sendable {
     var inputDeviceUID: String?
     var compatibilityPaste: Bool
     var provider: DictationProvider
+    var wechatFastWake: Bool
     init(maximumSeconds: Int = 180, inputDeviceUID: String? = nil, compatibilityPaste: Bool = false,
-         provider: DictationProvider = .doubao) {
+         provider: DictationProvider = .doubao, wechatFastWake: Bool = false) {
         self.maximumSeconds = maximumSeconds; self.inputDeviceUID = inputDeviceUID
         self.compatibilityPaste = compatibilityPaste
         self.provider = provider
+        self.wechatFastWake = wechatFastWake
     }
     // Ignore obsolete input-mode switches in older preferences.
-    private enum CodingKeys: String, CodingKey { case maximumSeconds, inputDeviceUID, compatibilityPaste, provider }
+    private enum CodingKeys: String, CodingKey { case maximumSeconds, inputDeviceUID, compatibilityPaste, provider, wechatFastWake }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         maximumSeconds = try values.decodeIfPresent(Int.self, forKey: .maximumSeconds) ?? 180
         inputDeviceUID = try values.decodeIfPresent(String.self, forKey: .inputDeviceUID)
         compatibilityPaste = try values.decodeIfPresent(Bool.self, forKey: .compatibilityPaste) ?? false
         provider = try values.decodeIfPresent(DictationProvider.self, forKey: .provider) ?? .doubao
+        wechatFastWake = try values.decodeIfPresent(Bool.self, forKey: .wechatFastWake) ?? false
+    }
+    static func loadsWeChatFastWake(at url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              data.count <= 4096,
+              let value = try? JSONDecoder().decode(DictationPreferences.self, from: data),
+              (try? value.validate()) != nil else {
+            return false
+        }
+        return value.provider == .wechat && value.wechatFastWake
     }
     func validate() throws {
         guard (30...DoubaoASRLimits.maximumSeconds).contains(maximumSeconds) else {
@@ -83,6 +96,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     @Published private(set) var audioDiagnostics: DictationAudioDiagnostics?
     @Published private(set) var recognitionUpdates = 0
     @Published private(set) var preferences = DictationPreferences()
+    @Published private(set) var wechatStandbyStatus: WeChatStandbyStatus = .off
     var isBusy: Bool { phase != .idle }
     var statusTitle: String { phase == .finishing && finalTextToWrite != nil ? "正在更新输入框" : phase.title }
     var resultText: String { transcript.isEmpty ? lastResult : transcript }
@@ -98,6 +112,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private let makeTarget: () throws -> any DictationFinalInserting
     private let copyFinal: (String) throws -> Void
     private let makePasteTarget: () -> (any DictationFallbackPasting)?
+    private let wechatStandby: any WeChatStandbyControlling
     private var pasteTarget: (any DictationFallbackPasting)?
     private let showsHUD: Bool
     private var session: (any DictationSpeechSession)?
@@ -114,20 +129,33 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private var finalDeliveryWaiter: CheckedContinuation<Void, Never>?
     private var finishTimer: Task<Void, Never>?
     private let recognitionBudget: Duration, deliveryBudget: Duration
-    isolated deinit { dismissReceipt(); releaseResources() }
+    isolated deinit {
+        wechatStandby.onStatusChange = nil
+        wechatStandby.update(enabled: false)
+        dismissReceipt()
+        releaseResources()
+    }
 
     init(preferencesURL: URL? = nil, showsHUD: Bool = true,
          recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4),
-         makeSession: @escaping (DictationProvider) -> any DictationSpeechSession = { $0.makeSession() },
+         makeSession: ((DictationProvider) -> any DictationSpeechSession)? = nil,
          makeMicrophone: @escaping () -> any DictationAudioSource = { DictationMicrophone() },
          makeTarget: @escaping () throws -> any DictationFinalInserting = { try DictationTextTarget.capture() },
          copyFinal: @escaping (String) throws -> Void = { _ = try DictationClipboard.putFinal($0) },
-         makePasteTarget: @escaping () -> (any DictationFallbackPasting)? = { DictationPasteFallback.capture() }) {
+         makePasteTarget: @escaping () -> (any DictationFallbackPasting)? = { DictationPasteFallback.capture() },
+         wechatStandby: (any WeChatStandbyControlling)? = nil) {
         self.preferencesURL = preferencesURL; self.showsHUD = showsHUD
         self.recognitionBudget = recognitionBudget; self.deliveryBudget = deliveryBudget
         history = DictationHistory(preferencesURL: preferencesURL)
-        self.makeSession = makeSession; self.makeMicrophone = makeMicrophone; self.makeTarget = makeTarget; self.copyFinal = copyFinal
+        self.makeSession = makeSession ?? { $0.makeSession() }
+        self.makeMicrophone = makeMicrophone; self.makeTarget = makeTarget; self.copyFinal = copyFinal
         self.makePasteTarget = makePasteTarget
+        let resolvedStandby = wechatStandby ?? (makeSession == nil ? WeChatASRStandbyCoordinator.shared : NoopWeChatStandbyController())
+        self.wechatStandby = resolvedStandby
+        self.wechatStandbyStatus = resolvedStandby.status
+        resolvedStandby.onStatusChange = { [weak self] next in
+            self?.wechatStandbyStatus = next
+        }
         if let preferencesURL, FileManager.default.fileExists(atPath: preferencesURL.path) {
             do {
                 let data = try Data(contentsOf: preferencesURL)
@@ -147,8 +175,26 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         }
         if preferences.provider == .wechat && value.provider != .wechat {
             WeChatASRSessionCache.shared.clear()
+            wechatStandby.teardown(clearCredentials: true)
         }
         preferences = value
+        syncWeChatStandby()
+    }
+
+    func syncWeChatStandby() {
+        guard isAllowed() else {
+            wechatStandby.teardown(clearCredentials: true)
+            return
+        }
+        if preferences.provider == .wechat {
+            wechatStandby.update(enabled: preferences.wechatFastWake)
+        } else {
+            wechatStandby.teardown(clearCredentials: true)
+        }
+    }
+
+    func teardownWeChatStandby() {
+        wechatStandby.teardown(clearCredentials: true)
     }
 
     func toggle() throws {

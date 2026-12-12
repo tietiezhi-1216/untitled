@@ -204,6 +204,20 @@ private struct DoubaoDictationPreferencesView: View {
                 if controller.preferences.provider == .wechat {
                     Text("微信支持停录后润色与分段，由插件内置直连，无需额外本地服务。")
                         .font(.caption).foregroundStyle(.secondary)
+                    Toggle(isOn: Binding(get: { controller.preferences.wechatFastWake }, set: { value in
+                        var settings = controller.preferences; settings.wechatFastWake = value; save(settings)
+                    })) {
+                        HStack(spacing: 8) {
+                            Text("快速唤醒（后台预热保活）")
+                            if controller.preferences.wechatFastWake {
+                                Text(controller.wechatStandbyStatus.label)
+                                    .font(.caption)
+                                    .foregroundStyle(controller.wechatStandbyStatus == .ready ? .green : .secondary)
+                            }
+                        }
+                    }
+                    Text("在后台维持 1 组内存匿名会话与待命推送通道，按下快捷键可直接发包识别；绝不提前开启麦克风或读取微信账号，关闭、切回豆包、休眠、停用或退出时立即释放。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("单次最长", selection: Binding(get: { controller.preferences.maximumSeconds }, set: { value in
                     var settings = controller.preferences; settings.maximumSeconds = value; save(settings)
