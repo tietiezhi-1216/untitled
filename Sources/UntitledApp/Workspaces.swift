@@ -12,7 +12,7 @@ struct ShortcutsWorkspaceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        FeaturePageScaffold(spacing: 8) {
             FeaturePageHeader(
                 title: FeatureID.shortcuts.title,
                 summary: FeatureID.shortcuts.subtitle
@@ -28,7 +28,7 @@ struct ShortcutsWorkspaceView: View {
                 }
                 .panelGlassCapsuleButton(prominent: true)
             }
-
+        } content: {
             Form {
             Section {
                 Toggle(
@@ -148,7 +148,7 @@ struct PermissionsWorkspaceView: View {
     @ObservedObject var permissions: HostPermissionCenter
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        FeaturePageScaffold(spacing: 8) {
             FeaturePageHeader(
                 title: "系统权限",
                 summary: "集中管理 macOS 系统授权，所有模块按需检查与触发"
@@ -163,7 +163,7 @@ struct PermissionsWorkspaceView: View {
                 }
                 .panelGlassCapsuleButton()
             }
-
+        } content: {
             Form {
             if let request = permissions.pendingRequest {
                 Section {
@@ -258,18 +258,25 @@ struct SettingsWorkspaceView: View {
     var showsHeader: Bool = true
     @StateObject private var softwareUpdate = HostSoftwareUpdate()
     @AppStorage("appearance") private var appearance: AppAppearance = .system
-    @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .verticalSlide
+    @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .fade
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if showsHeader {
+        if showsHeader {
+            FeaturePageScaffold(spacing: 8) {
                 FeaturePageHeader(
                     title: "设置",
                     summary: "功能模块开关、外观动效与软件更新"
                 )
+            } content: {
+                settingsForm
             }
+        } else {
+            settingsForm
+        }
+    }
 
-            Form {
+    private var settingsForm: some View {
+        Form {
             Section {
                 ForEach(FeatureID.allCases) { feature in
                     HStack(spacing: 12) {
@@ -341,6 +348,5 @@ struct SettingsWorkspaceView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .panelUnifiedOverlayScrollbar()
-        }
     }
 }

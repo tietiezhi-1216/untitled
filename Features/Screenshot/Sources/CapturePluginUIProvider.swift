@@ -4,7 +4,7 @@ import UntitledCore
 package struct CaptureFeatureView: View {
     let feature: CaptureFeature
     @EnvironmentObject private var store: AppStore
-    @ViewState private var page = Page.history
+    @ViewState private var page: Page
 
     enum Page: String, CaseIterable {
         case history = "历史记录"
@@ -13,11 +13,19 @@ package struct CaptureFeatureView: View {
         case options = "偏好设置"
     }
 
-    package init(feature: CaptureFeature) { self.feature = feature }
+    package init(feature: CaptureFeature) {
+        self.feature = feature
+        self._page = ViewState(wrappedValue: .history)
+    }
+
+    init(feature: CaptureFeature, initialPage: Page) {
+        self.feature = feature
+        self._page = ViewState(wrappedValue: initialPage)
+    }
 
     package var body: some View {
         let capture = feature.screenshots(in: store)
-        VStack(alignment: .leading, spacing: 10) {
+        FeaturePageScaffold {
             FeaturePageHeader(
                 title: FeatureID.screenshot.title,
                 summary: FeatureID.screenshot.subtitle,
@@ -52,9 +60,9 @@ package struct CaptureFeatureView: View {
                 .panelGlassCapsuleButton()
                 .disabled(!store.isEnabled(.screenshot) || (capture.busy && !capture.isRecording))
             }
-
-            Group {
-                switch page {
+        } content: {
+            FeatureTabContent(page: page) { activePage in
+                switch activePage {
                 case .history:
                     CaptureHistoryView(capture: capture, showSummary: true)
                         .environment(\.pluginContentHasInsets, false)
@@ -75,8 +83,6 @@ package struct CaptureFeatureView: View {
                     ScreenshotSettingsView(mouse: capture.globalMouse, capture: capture, showLocalShortcuts: false)
                 }
             }
-            .id(page)
-            .panelUnifiedOverlayScrollbar()
         }
     }
 }

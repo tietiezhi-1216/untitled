@@ -23,6 +23,10 @@ package enum PanelLayout {
 
 private struct ContentHasInsetsKey: EnvironmentKey { static let defaultValue = true }
 private struct TrailingScrollGutterKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+private struct TopSafeAreaInsetKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+private struct BodyTransitionStyleKey: EnvironmentKey { static let defaultValue: PageTransitionStyle = .fade }
+private struct BodyTransitionForwardKey: EnvironmentKey { static let defaultValue = true }
+private struct BodyTransitionTriggerKey: EnvironmentKey { static let defaultValue = 0 }
 
 package extension EnvironmentValues {
     var pluginContentHasInsets: Bool {
@@ -32,6 +36,22 @@ package extension EnvironmentValues {
     var pluginTrailingScrollGutter: CGFloat {
         get { self[TrailingScrollGutterKey.self] }
         set { self[TrailingScrollGutterKey.self] = newValue }
+    }
+    var panelTopSafeAreaInset: CGFloat {
+        get { self[TopSafeAreaInsetKey.self] }
+        set { self[TopSafeAreaInsetKey.self] = newValue }
+    }
+    var panelBodyTransitionStyle: PageTransitionStyle {
+        get { self[BodyTransitionStyleKey.self] }
+        set { self[BodyTransitionStyleKey.self] = newValue }
+    }
+    var panelBodyTransitionForward: Bool {
+        get { self[BodyTransitionForwardKey.self] }
+        set { self[BodyTransitionForwardKey.self] = newValue }
+    }
+    var panelBodyTransitionTrigger: Int {
+        get { self[BodyTransitionTriggerKey.self] }
+        set { self[BodyTransitionTriggerKey.self] = newValue }
     }
 }
 
@@ -504,7 +524,7 @@ extension View {
     }
 
     @ViewBuilder
-    func panelHideTopScrollEdgeEffect() -> some View {
+    package func panelHideTopScrollEdgeEffect() -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             self.scrollEdgeEffectHidden(true, for: .top)
@@ -585,8 +605,6 @@ package struct PanelSeamlessWindowChrome: NSViewRepresentable {
     package func updateNSView(_ view: ChromeView, context: Context) { view.configure() }
 
     package final class ChromeView: NSView {
-        private var observedWindow: NSWindow?
-
         deinit {
             NotificationCenter.default.removeObserver(self)
         }
@@ -594,7 +612,6 @@ package struct PanelSeamlessWindowChrome: NSViewRepresentable {
         package override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
-            observedWindow = window
             if let window {
                 for name in [
                     NSWindow.didResizeNotification,

@@ -18,15 +18,15 @@ package struct SpeechFeatureView: View {
 
     package var body: some View {
         let controller = feature.controller(in: store)
-        VStack(alignment: .leading, spacing: 10) {
+        FeaturePageScaffold {
             FeaturePageHeader(
                 title: FeatureID.speech.title,
                 summary: FeatureID.speech.subtitle,
                 selection: $page
             )
-
-            Group {
-                switch page {
+        } content: {
+            FeatureTabContent(page: page) { activePage in
+                switch activePage {
                 case .dictation:
                     DoubaoDictationView(controller: controller)
                         .padding(.horizontal, PanelLayout.contentInset)
@@ -47,8 +47,6 @@ package struct SpeechFeatureView: View {
                     DoubaoDictationPreferencesView(controller: controller)
                 }
             }
-            .id(page)
-            .panelUnifiedOverlayScrollbar()
         }
     }
 }

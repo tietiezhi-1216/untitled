@@ -29,11 +29,21 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .verticalSlide
+    @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .fade
     @Namespace private var railNamespace
     @Binding var selection: WorkspaceDestination
+    @ViewState private var displayedSelection: WorkspaceDestination
+    @ViewState private var contentOpacity: Double = 1
     @ViewState private var transitionForward = true
+    @ViewState private var transitionTrigger = 0
+    @ViewState private var fadeTask: Task<Void, Never>?
     let modules: AppModules
+
+    init(selection: Binding<WorkspaceDestination>, modules: AppModules) {
+        self._selection = selection
+        self._displayedSelection = ViewState(wrappedValue: selection.wrappedValue)
+        self.modules = modules
+    }
 
     private var effectiveTransition: PageTransitionStyle {
         reduceMotion ? .none : transitionStyle
@@ -41,53 +51,74 @@ struct MainWindowView: View {
 
     private func select(_ destination: WorkspaceDestination) {
         guard selection != destination else { return }
-        transitionForward = destination.railOrder >= selection.railOrder
-        switch effectiveTransition {
-        case .none:
+        if effectiveTransition == .none {
             selection = destination
-        case .instantRail:
+        } else {
             withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
-                selection = destination
-            }
-        case .verticalSlide, .horizontalPush:
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.90)) {
-                selection = destination
-            }
-        case .springLift:
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                 selection = destination
             }
         }
     }
 
-    private var contentTransition: AnyTransition {
+    private func transitionDisplayedSelection(to destination: WorkspaceDestination) {
+        fadeTask?.cancel()
+        fadeTask = nil
+        if destination == displayedSelection {
+            if contentOpacity < 1 {
+                withAnimation(.easeOut(duration: 0.12)) {
+                    contentOpacity = 1
+                }
+            }
+            return
+        }
+
+        transitionForward = destination.railOrder >= displayedSelection.railOrder
         switch effectiveTransition {
-        case .verticalSlide:
-            .asymmetric(
-                insertion: .offset(y: transitionForward ? 20 : -20),
-                removal: .identity
-            )
-        case .horizontalPush:
-            .asymmetric(
-                insertion: .offset(x: transitionForward ? 26 : -26),
-                removal: .identity
-            )
-        case .springLift:
-            .asymmetric(
-                insertion: .scale(scale: 0.985, anchor: .center).combined(with: .offset(y: 12)),
-                removal: .identity
-            )
+        case .fade:
+            fadeTask = Task { @MainActor in
+                withAnimation(.easeIn(duration: 0.075)) {
+                    contentOpacity = 0
+                }
+                try? await Task.sleep(for: .milliseconds(75))
+                guard !Task.isCancelled else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    displayedSelection = destination
+                }
+                withAnimation(.easeOut(duration: 0.14)) {
+                    contentOpacity = 1
+                }
+                fadeTask = nil
+            }
+        case .verticalSlide, .horizontalPush, .springLift:
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                contentOpacity = 1
+                transitionTrigger += 1
+                displayedSelection = destination
+            }
         case .instantRail, .none:
-            .identity
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                contentOpacity = 1
+                displayedSelection = destination
+            }
         }
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            floatingIconRail
-            detailWorkspace
+        GeometryReader { proxy in
+            HStack(spacing: 0) {
+                floatingIconRail
+                detailWorkspace
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .ignoresSafeArea(.all, edges: .top)
+            .environment(\.panelTopSafeAreaInset, proxy.safeAreaInsets.top)
         }
-        .ignoresSafeArea(.all, edges: .top)
         .frame(minWidth: 820, minHeight: 580)
         .panelTranslucentWindowBackground(reduceTransparency: reduceTransparency)
         .background {
@@ -95,6 +126,10 @@ struct MainWindowView: View {
         }
         .coordinateSpace(name: PanelLayout.coordinateSpace)
         .onAppear { [weak store] in
+            if displayedSelection != selection {
+                displayedSelection = selection
+                contentOpacity = 1
+            }
             guard let store else { return }
             store.showMainWindow = {
                 openWindow(id: "main")
@@ -107,8 +142,18 @@ struct MainWindowView: View {
             }
             if let requested = store.requestedFeature {
                 selection = .feature(requested)
+                displayedSelection = .feature(requested)
                 store.requestedFeature = nil
             }
+        }
+        .onDisappear {
+            fadeTask?.cancel()
+            fadeTask = nil
+            contentOpacity = 1
+            displayedSelection = selection
+        }
+        .onChange(of: selection) { _, destination in
+            transitionDisplayedSelection(to: destination)
         }
         .onChange(of: store.requestedFeature) { _, feature in
             if let feature {
@@ -242,17 +287,20 @@ struct MainWindowView: View {
         ZStack(alignment: .topLeading) {
             workspaceContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .id(selection)
-                .transition(contentTransition)
+                .id(displayedSelection)
         }
+        .opacity(contentOpacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .panelUnifiedOverlayScrollbar()
+        .environment(\.panelBodyTransitionStyle, effectiveTransition)
+        .environment(\.panelBodyTransitionForward, transitionForward)
+        .environment(\.panelBodyTransitionTrigger, transitionTrigger)
     }
 
     @ViewBuilder
     private var workspaceContent: some View {
-        switch selection {
+        switch displayedSelection {
         case .feature(.screenshot):
             CaptureFeatureView(feature: modules.capture)
         case .feature(.speech):

@@ -15,15 +15,15 @@ package struct PeripheralSharingFeatureView: View {
 
     package var body: some View {
         let controller = feature.controller(in: store)
-        VStack(alignment: .leading, spacing: 10) {
+        FeaturePageScaffold {
             FeaturePageHeader(
                 title: FeatureID.peripheralSharing.title,
                 summary: FeatureID.peripheralSharing.subtitle,
                 selection: $page
             )
-
-            Group {
-                switch page {
+        } content: {
+            FeatureTabContent(page: page) { activePage in
+                switch activePage {
                 case .workspace:
                     ScrollView {
                         SharingPluginView(controller: controller)
@@ -45,8 +45,6 @@ package struct PeripheralSharingFeatureView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .id(page)
-            .panelUnifiedOverlayScrollbar()
         }
     }
 }
