@@ -45,54 +45,58 @@ private struct WirelessMicrophoneView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Group {
             if needsUpgrade {
                 Label("通过「插件商店 → 从 ZIP 安装」更新无线麦，启用小米遥控器连接。", systemImage: "arrow.down.circle")
             } else {
-                FeaturePageHeader(
-                    title: FeatureID.wirelessMic.title,
-                    summary: FeatureID.wirelessMic.subtitle,
-                    selection: $page
-                )
-                ScrollViewReader { scrolling in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            switch page {
-                            case .mapping:
-                                connection
-                                GroupBox("小米蓝牙遥控器 2 Pro · RC003") {
-                                    XiaomiRemoteMappingGrid(controls: controls, selection: .init(get: { selectedButton }, set: { value in
-                                        selectedButton = value
-                                        withAnimation { scrolling.scrollTo("editor", anchor: .top) }
-                                    }), gesture: $gesture, isTalking: controller.isTalking)
-                                    .padding(6)
+                FeaturePageScaffold {
+                    FeaturePageHeader(
+                        title: FeatureID.wirelessMic.title,
+                        summary: FeatureID.wirelessMic.subtitle,
+                        selection: $page
+                    )
+                } content: {
+                    FeatureTabContent(page: page) { activePage in
+                        ScrollViewReader { scrolling in
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    switch activePage {
+                                    case .mapping:
+                                        connection(showRemembered: false)
+                                        GroupBox("小米蓝牙遥控器 2 Pro · RC003") {
+                                            XiaomiRemoteMappingGrid(controls: controls, selection: .init(get: { selectedButton }, set: { value in
+                                                selectedButton = value
+                                                withAnimation { scrolling.scrollTo("editor", anchor: .top) }
+                                            }), gesture: $gesture, isTalking: controller.isTalking)
+                                            .padding(6)
+                                        }
+                                        XiaomiRemoteBindingEditor(controls: controls, selection: selectedButton, canEnableMapping: canEnableMapping,
+                                                                  connected: connected, reportError: reportError, selectedGesture: $gesture).id("editor")
+                                        if let last = controls.pressed.first { Text("实体按键 · " + last.title) }
+                                    case .connection:
+                                        connection(showRemembered: true)
+                                        voice
+                                        audioOptions
+                                    case .profiles: XiaomiProfilesView(controls: controls, report: reportError)
+                                    case .applications: XiaomiApplicationRulesView(controls: controls, report: reportError)
+                                    case .stats: XiaomiUsageView(journal: controller.journal)
+                                    case .history: XiaomiHistoryView(journal: controller.journal, clients: controller.agentAccess, recordings: controller.recordings, controls: controls, report: reportError)
+                                    case .shortcuts:
+                                        FeatureShortcutsCard(
+                                            feature: .wirelessMic,
+                                            title: "无线麦快捷键",
+                                            defaultCommands: defaultCommands,
+                                            footer: "可绑定查找/断开小米遥控器，以及按住快捷键临时使用 Mac 实体麦克风收音。"
+                                        )
+                                    }
                                 }
-                                XiaomiRemoteBindingEditor(controls: controls, selection: selectedButton, canEnableMapping: canEnableMapping,
-                                                          connected: connected, reportError: reportError, selectedGesture: $gesture).id("editor")
-                                if let last = controls.pressed.first { Text("实体按键 · " + last.title) }
-                            case .connection:
-                                connection
-                                voice
-                                audioOptions
-                            case .profiles: XiaomiProfilesView(controls: controls, report: reportError)
-                            case .applications: XiaomiApplicationRulesView(controls: controls, report: reportError)
-                            case .stats: XiaomiUsageView(journal: controller.journal)
-                            case .history: XiaomiHistoryView(journal: controller.journal, clients: controller.agentAccess, recordings: controller.recordings, controls: controls, report: reportError)
-                            case .shortcuts:
-                                FeatureShortcutsCard(
-                                    feature: .wirelessMic,
-                                    title: "无线麦快捷键",
-                                    defaultCommands: defaultCommands,
-                                    footer: "可绑定查找/断开小米遥控器，以及按住快捷键临时使用 Mac 实体麦克风收音。"
-                                )
+                                .padding(.horizontal, PanelLayout.contentInset)
+                                .padding(.bottom, 16)
                             }
+                            .scrollContentBackground(.hidden)
+                            .onChange(of: gesture) { _, _ in if activePage == .mapping { scrolling.scrollTo("editor", anchor: .top) } }
                         }
-                        .padding(.horizontal, PanelLayout.contentInset)
-                        .padding(.bottom, 16)
                     }
-                    .scrollContentBackground(.hidden)
-                    .panelUnifiedOverlayScrollbar()
-                    .onChange(of: gesture) { _, _ in if page == .mapping { scrolling.scrollTo("editor", anchor: .top) } }
                 }
             }
         }.disabled(!isEnabled)
@@ -100,7 +104,7 @@ private struct WirelessMicrophoneView: View {
         .panelRegion("wirelessMicrophone.dashboard")
     }
 
-    private var connection: some View {
+    private func connection(showRemembered: Bool) -> some View {
         GroupBox("小米遥控器") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -119,7 +123,7 @@ private struct WirelessMicrophoneView: View {
                     Text("首次连接时，同时长按遥控器的主页键和菜单键，再选择列表中的 MI RC。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                if page == .connection {
+                if showRemembered {
                     if !connected, controller.connection == .idle || controller.connection == .choosing {
                         ForEach(controls.preferences.rememberedDevices ?? []) { saved in
                             HStack {

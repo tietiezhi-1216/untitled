@@ -24,9 +24,9 @@ package enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// Workspace switching animation styles. Every style keeps AppKit control opacity at 1.0
-/// so macOS Liquid Glass vibrancy never flattens controls to black mid-transition.
+/// Workspace switching animation styles.
 package enum PageTransitionStyle: String, CaseIterable, Identifiable {
+    case fade
     case verticalSlide
     case horizontalPush
     case springLift
@@ -37,6 +37,7 @@ package enum PageTransitionStyle: String, CaseIterable, Identifiable {
 
     package var title: String {
         switch self {
+        case .fade: "淡入淡出"
         case .verticalSlide: "纵滑推入"
         case .horizontalPush: "横向推入"
         case .springLift: "轻弹浮现"
@@ -47,9 +48,10 @@ package enum PageTransitionStyle: String, CaseIterable, Identifiable {
 
     package var summary: String {
         switch self {
-        case .verticalSlide: "顺应左侧图标轨方向上下平滑推入"
-        case .horizontalPush: "左右方向平滑推入切换页面"
-        case .springLift: "页面轻幅缩放并向上弹性就位"
+        case .fade: "标题栏保持稳定，页面柔和淡出淡入"
+        case .verticalSlide: "标题栏保持稳定，内容顺应侧栏方向上下推入"
+        case .horizontalPush: "标题栏保持稳定，内容左右平滑推入"
+        case .springLift: "标题栏保持稳定，内容轻幅缩放并弹性就位"
         case .instantRail: "内容即时切换，仅左侧液态玻璃选中框滑动"
         case .none: "关闭全部切换过渡动画"
         }

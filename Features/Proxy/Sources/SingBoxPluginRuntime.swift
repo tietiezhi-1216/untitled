@@ -430,15 +430,15 @@ package struct SingBoxFeatureView: View {
     package init(feature: SingBoxFeature) { self.feature = feature }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        FeaturePageScaffold {
             FeaturePageHeader(
                 title: FeatureID.proxy.title,
                 summary: FeatureID.proxy.subtitle,
                 selection: $page
             )
-
-            Group {
-                switch page {
+        } content: {
+            FeatureTabContent(page: page) { activePage in
+                switch activePage {
                 case .workspace:
                     ScrollView {
                         Group {
@@ -470,8 +470,6 @@ package struct SingBoxFeatureView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .id(page)
-            .panelUnifiedOverlayScrollbar()
         }
     }
 }

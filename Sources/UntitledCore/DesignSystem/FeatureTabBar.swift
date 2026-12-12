@@ -1,5 +1,173 @@
 import SwiftUI
 
+/// Unified page layout that anchors the top header band at the traffic-light centerline
+/// and places the clipped scrollable body strictly below the window's top safe area.
+/// This prevents AppKit/SwiftUI `ScrollView` and `Form` containers from expanding upward
+/// behind the translucent header or intercepting clicks on header tabs and action buttons.
+package struct FeaturePageScaffold<Header: View, Content: View>: View {
+    @Environment(\.panelTopSafeAreaInset) private var topSafeAreaInset
+    @Environment(\.panelBodyTransitionStyle) private var transitionStyle
+    @Environment(\.panelBodyTransitionForward) private var transitionForward
+    @Environment(\.panelBodyTransitionTrigger) private var transitionTrigger
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var bodySettled = false
+    private let spacing: CGFloat
+    private let header: Header
+    private let content: Content
+
+    package init(
+        spacing: CGFloat = 10,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.spacing = spacing
+        self.header = header()
+        self.content = content()
+    }
+
+    private var headerBandHeight: CGFloat {
+        max(PanelLayout.pageHeaderHeight + spacing, topSafeAreaInset + 2)
+    }
+
+    private var usesGeometricEntry: Bool {
+        guard !reduceMotion, transitionTrigger > 0 else { return false }
+        switch transitionStyle {
+        case .verticalSlide, .horizontalPush, .springLift:
+            return true
+        case .fade, .instantRail, .none:
+            return false
+        }
+    }
+
+    private var entryOffset: CGSize {
+        guard usesGeometricEntry, !bodySettled else { return .zero }
+        switch transitionStyle {
+        case .verticalSlide:
+            return CGSize(width: 0, height: transitionForward ? 18 : -18)
+        case .horizontalPush:
+            return CGSize(width: transitionForward ? 24 : -24, height: 0)
+        case .springLift:
+            return CGSize(width: 0, height: 12)
+        case .fade, .instantRail, .none:
+            return .zero
+        }
+    }
+
+    private var entryScale: CGFloat {
+        guard usesGeometricEntry, !bodySettled, transitionStyle == .springLift else { return 1 }
+        return 0.985
+    }
+
+    private var entryAnimation: Animation {
+        switch transitionStyle {
+        case .springLift:
+            .spring(response: 0.24, dampingFraction: 0.88)
+        default:
+            .spring(response: 0.22, dampingFraction: 0.90)
+        }
+    }
+
+    package var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(height: headerBandHeight, alignment: .top)
+                .zIndex(1)
+
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .scaleEffect(entryScale, anchor: .center)
+                .offset(entryOffset)
+                .clipped()
+                .panelHideTopScrollEdgeEffect()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            if usesGeometricEntry {
+                bodySettled = false
+                withAnimation(entryAnimation) {
+                    bodySettled = true
+                }
+            } else {
+                bodySettled = true
+            }
+        }
+    }
+}
+
+/// Switches inner feature tabs with a clean sequential fade-out / fade-in transition
+/// while leaving `FeaturePageHeader` completely stationary.
+package struct FeatureTabContent<Page: Hashable, Content: View>: View {
+    private let page: Page
+    private let content: (Page) -> Content
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.panelBodyTransitionStyle) private var transitionStyle
+    @ViewState private var displayedPage: Page
+    @ViewState private var opacity: Double = 1
+    @ViewState private var fadeTask: Task<Void, Never>?
+
+    package init(page: Page, @ViewBuilder content: @escaping (Page) -> Content) {
+        self.page = page
+        self.content = content
+        self._displayedPage = ViewState(wrappedValue: page)
+    }
+
+    private var shouldFade: Bool {
+        !reduceMotion && transitionStyle != .none && transitionStyle != .instantRail
+    }
+
+    package var body: some View {
+        content(displayedPage)
+            .id(displayedPage)
+            .opacity(opacity)
+            .panelUnifiedOverlayScrollbar()
+            .onChange(of: page) { _, target in
+                fadeTask?.cancel()
+                fadeTask = nil
+                if target == displayedPage {
+                    if opacity < 1 {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            opacity = 1
+                        }
+                    }
+                    return
+                }
+                guard shouldFade else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        displayedPage = target
+                        opacity = 1
+                    }
+                    return
+                }
+                fadeTask = Task { @MainActor in
+                    withAnimation(.easeIn(duration: 0.07)) {
+                        opacity = 0
+                    }
+                    try? await Task.sleep(for: .milliseconds(70))
+                    guard !Task.isCancelled else { return }
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        displayedPage = target
+                    }
+                    withAnimation(.easeOut(duration: 0.13)) {
+                        opacity = 1
+                    }
+                    fadeTask = nil
+                }
+            }
+            .onDisappear {
+                fadeTask?.cancel()
+                fadeTask = nil
+                opacity = 1
+                displayedPage = page
+            }
+    }
+}
+
 /// Unified borderless single-row workspace header (Option D + F):
 /// - Left: bold feature title + subtle `?` info button (popover + tooltip for feature description).
 /// - Right: custom Liquid Glass pill segmented tabs and/or Liquid Glass capsule action buttons.

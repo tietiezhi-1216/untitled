@@ -29,18 +29,6 @@ struct CaptureHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if showSummary {
-                HStack {
-                    Text("历史记录").font(.headline).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if !capture.history.isEmpty {
-                        CaptureStatusView(capture: capture)
-                    }
-                }
-                .panelRegion("capture.history.summary")
-                .padding(.leading, inset)
-                .padding(.trailing, inset + scrollGutter)
-            }
             if let notice = capture.notice {
                 HStack(spacing: 10) {
                     Text(notice).font(.callout).foregroundStyle(.secondary)
@@ -64,13 +52,14 @@ struct CaptureHistoryView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.trailing, scrollGutter)
             } else {
+                let groups = CaptureHistorySection.group(capture.history, calendar: calendar)
                 PanelGalleryScroll(leadingInset: inset, trailingInset: inset + scrollGutter) {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-                        ForEach(CaptureHistorySection.group(capture.history, calendar: calendar)) { group in
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                             Section {
                                 ForEach(group.records) { record in historyCard(record) }
                             } header: {
-                                dayHeading(group.day)
+                                dayHeading(group.day, showStatus: showSummary && index == 0)
                             }
                         }
                     }
@@ -83,16 +72,25 @@ struct CaptureHistoryView: View {
         .panelRegion("capture.history")
     }
 
-    private func dayHeading(_ date: Date) -> some View {
-        Group {
-            if calendar.isDateInToday(date) { Text("今天") }
-            else if calendar.isDateInYesterday(date) { Text("昨天") }
-            else { Text(date, format: .dateTime.year().month().day()) }
+    private func dayHeading(_ date: Date, showStatus: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Group {
+                if calendar.isDateInToday(date) { Text("今天") }
+                else if calendar.isDateInYesterday(date) { Text("昨天") }
+                else { Text(date, format: .dateTime.year().month().day()) }
+            }
+            .font(.subheadline.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: 8)
+
+            if showStatus {
+                CaptureStatusView(capture: capture)
+                    .panelRegion("capture.history.summary")
+            }
         }
-        .font(.subheadline.weight(.semibold))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 3)
-        .accessibilityAddTraits(.isHeader)
     }
 
     private func historyCard(_ record: CaptureRecord) -> some View {
