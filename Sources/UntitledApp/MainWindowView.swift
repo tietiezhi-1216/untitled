@@ -10,17 +10,6 @@ enum WorkspaceDestination: Hashable {
     case feature(FeatureID)
     case permissions
     case settings
-
-    var railOrder: Int {
-        switch self {
-        case .feature(let feature):
-            FeatureID.allCases.firstIndex(of: feature) ?? 0
-        case .permissions:
-            FeatureID.allCases.count
-        case .settings:
-            FeatureID.allCases.count + 1
-        }
-    }
 }
 
 /// Option C: Calm, focused main window with narrow vertical icon-only rail.
@@ -34,8 +23,6 @@ struct MainWindowView: View {
     @Binding var selection: WorkspaceDestination
     @ViewState private var displayedSelection: WorkspaceDestination
     @ViewState private var contentOpacity: Double = 1
-    @ViewState private var transitionForward = true
-    @ViewState private var transitionTrigger = 0
     @ViewState private var fadeTask: Task<Void, Never>?
     let modules: AppModules
 
@@ -65,39 +52,33 @@ struct MainWindowView: View {
         fadeTask = nil
         if destination == displayedSelection {
             if contentOpacity < 1 {
-                withAnimation(.easeOut(duration: 0.12)) {
+                withAnimation(.easeOut(duration: 0.14)) {
                     contentOpacity = 1
                 }
             }
             return
         }
 
-        transitionForward = destination.railOrder >= displayedSelection.railOrder
         switch effectiveTransition {
         case .fade:
             fadeTask = Task { @MainActor in
-                withAnimation(.easeIn(duration: 0.075)) {
+                withAnimation(.easeIn(duration: 0.11)) {
                     contentOpacity = 0
                 }
-                try? await Task.sleep(for: .milliseconds(75))
+                try? await Task.sleep(for: .milliseconds(110))
                 guard !Task.isCancelled else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
                     displayedSelection = destination
                 }
-                withAnimation(.easeOut(duration: 0.14)) {
+                // Commit one display frame at opacity 0 so the newly mounted header & body fade in smoothly.
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.18)) {
                     contentOpacity = 1
                 }
                 fadeTask = nil
-            }
-        case .verticalSlide, .horizontalPush, .springLift:
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                contentOpacity = 1
-                transitionTrigger += 1
-                displayedSelection = destination
             }
         case .instantRail, .none:
             var transaction = Transaction()
@@ -126,6 +107,10 @@ struct MainWindowView: View {
         }
         .coordinateSpace(name: PanelLayout.coordinateSpace)
         .onAppear { [weak store] in
+            if let saved = UserDefaults.standard.string(forKey: "pageTransitionStyle"),
+               PageTransitionStyle(rawValue: saved) == nil {
+                transitionStyle = .fade
+            }
             if displayedSelection != selection {
                 displayedSelection = selection
                 contentOpacity = 1
@@ -294,8 +279,6 @@ struct MainWindowView: View {
         .clipped()
         .panelUnifiedOverlayScrollbar()
         .environment(\.panelBodyTransitionStyle, effectiveTransition)
-        .environment(\.panelBodyTransitionForward, transitionForward)
-        .environment(\.panelBodyTransitionTrigger, transitionTrigger)
     }
 
     @ViewBuilder

@@ -25,11 +25,10 @@ package enum AppAppearance: String, CaseIterable, Identifiable {
 }
 
 /// Workspace switching animation styles.
+/// Legacy geometric slide/push values removed so all panel switches (including the top title toolbar)
+/// use calm fade-out / fade-in transitions without vertical or horizontal rolling.
 package enum PageTransitionStyle: String, CaseIterable, Identifiable {
     case fade
-    case verticalSlide
-    case horizontalPush
-    case springLift
     case instantRail
     case none
 
@@ -38,9 +37,6 @@ package enum PageTransitionStyle: String, CaseIterable, Identifiable {
     package var title: String {
         switch self {
         case .fade: "淡入淡出"
-        case .verticalSlide: "纵滑推入"
-        case .horizontalPush: "横向推入"
-        case .springLift: "轻弹浮现"
         case .instantRail: "仅边栏滑动"
         case .none: "无动画"
         }
@@ -48,10 +44,7 @@ package enum PageTransitionStyle: String, CaseIterable, Identifiable {
 
     package var summary: String {
         switch self {
-        case .fade: "标题栏保持稳定，页面柔和淡出淡入"
-        case .verticalSlide: "标题栏保持稳定，内容顺应侧栏方向上下推入"
-        case .horizontalPush: "标题栏保持稳定，内容左右平滑推入"
-        case .springLift: "标题栏保持稳定，内容轻幅缩放并弹性就位"
+        case .fade: "切换面板与标签时整体柔和淡出淡入，包含标题工具栏"
         case .instantRail: "内容即时切换，仅左侧液态玻璃选中框滑动"
         case .none: "关闭全部切换过渡动画"
         }
