@@ -33,7 +33,12 @@ enum WeChatASRProtocol {
     static let minPacketIntervalMs = 30
     static let maxPacketIntervalMs = 240
     static let finalTimeoutSeconds: Double = 8.0
-    static let sessionCacheTTLSeconds: Double = 300.0
+    static let sessionCacheTTLSeconds: Double = 900.0
+    static let standbyCredentialRefreshSeconds: Double = 720.0
+    static let standbyPingIntervalSeconds: Double = 45.0
+    static let standbyMaxSocketAgeSeconds: Double = 600.0
+    static let standbyRapidDisconnectSeconds: Double = 15.0
+    static let standbyBackoffSeconds: [Double] = [5.0, 15.0, 30.0, 60.0, 120.0]
 }
 
 struct WeChatBootstrapCredentials: Sendable {
@@ -73,6 +78,13 @@ struct WeChatBootstrapCredentials: Sendable {
         Int64(now.timeIntervalSince1970 * 1000) + clockSkewMs
     }
 
+    func isValid(
+        at now: ContinuousClock.Instant = .now,
+        ttl: Duration = .seconds(WeChatASRProtocol.sessionCacheTTLSeconds)
+    ) -> Bool {
+        createdAt.duration(to: now) < ttl
+    }
+
     func newVoiceID(nowEpochMicros: UInt64? = nil) -> String {
         let uinPart = String(format: "%06llu", uin % 1_000_000)
         let micros = nowEpochMicros ?? UInt64(max(0, Date().timeIntervalSince1970 * 1_000_000))
@@ -93,7 +105,7 @@ struct WeChatBootstrapCredentials: Sendable {
     }
 }
 
-/// Ephemeral in-memory credential lease (TTL 300s). Holds zero sockets, timers, or background tasks.
+/// Ephemeral in-memory credential lease (default TTL 900s). Holds zero sockets, timers, or background tasks.
 @MainActor final class WeChatASRSessionCache {
     static let shared = WeChatASRSessionCache()
     private var cached: WeChatBootstrapCredentials?
@@ -103,9 +115,7 @@ struct WeChatBootstrapCredentials: Sendable {
     func takeIfValid(now: ContinuousClock.Instant = .now) -> WeChatBootstrapCredentials? {
         guard let credentials = cached else { return nil }
         cached = nil
-        let age = credentials.createdAt.duration(to: now)
-        let ttl = Duration.seconds(WeChatASRProtocol.sessionCacheTTLSeconds)
-        guard age < ttl else { return nil }
+        guard credentials.isValid(at: now) else { return nil }
         return credentials
     }
 
