@@ -68,12 +68,12 @@ package struct HostSoftwareUpdateView: View {
         if let message = update.message { return message }
         guard let report = update.report else { return "" }
         switch report {
-        case .unpublished: return "暂无可读取的正式版本。"
+        case .unpublished: return "暂无可读取的发布版本。"
         case .release(let release):
             switch release.compare(to: update.installed) {
             case .newer:
                 return release.hasCompatibleArchive ? "新版本 \(release.version) 可用。" : "版本 \(release.version) 暂无适合此 Mac 的安装包。"
-            case .current: return "已是最新正式版。"
+            case .current: return "已是最新版本。"
             case .ahead: return "当前版本较新，无需更新。"
             case .unknown: return "无法比较版本，请查看发布记录。"
             }
