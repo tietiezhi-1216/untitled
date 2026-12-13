@@ -74,7 +74,8 @@ protocol HostUpdateChecking: Sendable {
 /// Manual, metadata-only requests. No credentials, cookies, downloads, polling or installer.
 struct HostUpdateClient: HostUpdateChecking {
     static let maximumBytes = 4 * 1024 * 1024
-    static let maximumReleases = 256
+    private static let pageSize = 100
+    private static let maximumPages = 20
     static let maximumNoteBytes = 16 * 1024
     typealias Loader = @Sendable (URLRequest, Int) async throws -> HostUpdateHTTPResponse
     let repository: URL
@@ -92,46 +93,55 @@ struct HostUpdateClient: HostUpdateChecking {
               components.allSatisfy({ $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil })
         else { throw HostUpdateError.invalidSource }
         let repoPath = components.joined(separator: "/")
-        let endpoint = URL(string: "https://api.github.com/repos/\(repoPath)/releases?per_page=100")!
+        var best: Candidate?
+        var remainingBytes = Self.maximumBytes
+        for page in 1...Self.maximumPages {
+            try Task.checkCancellation()
+            let payloads = try await releases(repoPath: repoPath, page: page, remainingBytes: &remainingBytes)
+            for payload in payloads {
+                guard let candidate = try hostCandidate(from: payload, repoPath: repoPath) else { continue }
+                if best.map({ Self.isHigherCandidate(candidate, than: $0) }) != false {
+                    best = candidate
+                }
+            }
+            if payloads.count < Self.pageSize {
+                return best.map { .release($0.release) } ?? .unpublished
+            }
+        }
+        throw HostUpdateError.tooLarge
+    }
+
+    private func releases(repoPath: String, page: Int, remainingBytes: inout Int) async throws -> [Payload] {
+        guard remainingBytes > 0 else { throw HostUpdateError.tooLarge }
+        let endpoint = URL(string: "https://api.github.com/repos/\(repoPath)/releases?per_page=\(Self.pageSize)&page=\(page)")!
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("Untitled/\(HostInfo.version)", forHTTPHeaderField: "User-Agent")
-        let response = try await loader(request, Self.maximumBytes)
+        let response = try await loader(request, remainingBytes)
         try Task.checkCancellation()
         guard response.url == endpoint else { throw HostUpdateError.invalidSource }
-        if response.status == 404 { return .unpublished }
+        if response.status == 404 && page == 1 { return [] }
         if response.status == 403 || response.status == 429 { throw HostUpdateError.rateLimited }
         guard response.status == 200 else { throw HostUpdateError.http(response.status) }
-        guard response.data.count <= Self.maximumBytes else { throw HostUpdateError.tooLarge }
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        guard response.data.count <= remainingBytes else { throw HostUpdateError.tooLarge }
+        remainingBytes -= response.data.count
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
         guard let payloads = try? decoder.decode([Payload].self, from: response.data),
-              payloads.count <= Self.maximumReleases else {
+              payloads.count <= Self.pageSize else {
             throw HostUpdateError.invalidRelease
         }
-        var best: Candidate?
-        for payload in payloads {
-            guard let candidate = try hostCandidate(from: payload, repoPath: repoPath) else { continue }
-            if let existing = best {
-                if Self.isHigherCandidate(candidate, than: existing) {
-                    best = candidate
-                }
-            } else {
-                best = candidate
-            }
-        }
-        guard let selected = best else { return .unpublished }
-        return .release(selected.release)
+        return payloads
     }
 
     private struct Candidate {
         let parsed: Version
-        let prerelease: Bool
         let release: HostSoftwareRelease
     }
 
     private func hostCandidate(from payload: Payload, repoPath: String) throws -> Candidate? {
-        guard !payload.draft else { return nil }
+        guard !payload.draft, payload.published_at != nil else { return nil }
         let tag = payload.tag_name
         guard tag.utf8.count <= 64, !tag.hasPrefix("plugin-") else { return nil }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
@@ -161,15 +171,12 @@ struct HostUpdateClient: HostUpdateChecking {
             pageURL: page,
             hasCompatibleArchive: compatible
         )
-        return Candidate(parsed: parsedVersion, prerelease: payload.prerelease, release: release)
+        return Candidate(parsed: parsedVersion, release: release)
     }
 
     private static func isHigherCandidate(_ candidate: Candidate, than existing: Candidate) -> Bool {
         if candidate.parsed != existing.parsed {
             return candidate.parsed > existing.parsed
-        }
-        if candidate.prerelease != existing.prerelease {
-            return !candidate.prerelease
         }
         if candidate.release.hasCompatibleArchive != existing.release.hasCompatibleArchive {
             return candidate.release.hasCompatibleArchive
@@ -189,7 +196,6 @@ struct HostUpdateClient: HostUpdateChecking {
         let published_at: Date?
         let html_url: URL
         let draft: Bool
-        let prerelease: Bool
         let assets: [Asset]
     }
     private struct Asset: Decodable {

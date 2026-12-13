@@ -88,13 +88,22 @@ jobs:
       SOURCE: ${{ needs.plan.outputs.source }}
       SOURCE_POLICY: ${{ needs.plan.outputs.source_policy }}
       TAG: ${{ fromJSON(needs.plan.outputs.host).tag }}
-      CHANNEL: ${{ vars.UNTITLED_HOST_RELEASE_CHANNEL || 'preview' }}
+      CHANNEL: ${{ vars.UNTITLED_HOST_RELEASE_CHANNEL || 'stable' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Require Apple notarization credentials
+        env:
+          UNTITLED_NOTARY_APPLE_ID: ${{ secrets.UNTITLED_NOTARY_APPLE_ID }}
+          UNTITLED_NOTARY_PASSWORD: ${{ secrets.UNTITLED_NOTARY_PASSWORD }}
+          UNTITLED_DEVELOPER_ID_TEAM: ${{ vars.UNTITLED_DEVELOPER_ID_TEAM }}
+        run: |
+          : "${UNTITLED_DEVELOPER_ID_TEAM:?Set the Apple Developer Team ID in the release environment}"
+          : "${UNTITLED_NOTARY_APPLE_ID:?Set the Apple ID secret in the release environment}"
+          : "${UNTITLED_NOTARY_PASSWORD:?Set the Apple app-specific password secret in the release environment}"
       - name: Check the published host baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,7 +114,7 @@ jobs:
           ref: ${{ needs.plan.outputs.source }}
           path: release-source
           persist-credentials: false
-      - name: Build, sign, and package the host
+      - name: Build, sign, notarize, and package the host
         working-directory: release-source
         env:
           UNTITLED_DEVELOPER_ID_P12: ${{ secrets.UNTITLED_DEVELOPER_ID_P12 }}
@@ -113,7 +122,7 @@ jobs:
           UNTITLED_DEVELOPER_ID_TEAM: ${{ vars.UNTITLED_DEVELOPER_ID_TEAM }}
           UNTITLED_NOTARY_APPLE_ID: ${{ secrets.UNTITLED_NOTARY_APPLE_ID }}
           UNTITLED_NOTARY_PASSWORD: ${{ secrets.UNTITLED_NOTARY_PASSWORD }}
-        run: bash ../scripts/sign-release-app.sh "$CHANNEL" "$RUNNER_TEMP/host-package"
+        run: bash ../scripts/sign-release-app.sh "$RUNNER_TEMP/host-package"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: host-${{ env.TAG }}
@@ -133,7 +142,7 @@ jobs:
       SOURCE: ${{ needs.plan.outputs.source }}
       SOURCE_POLICY: ${{ needs.plan.outputs.source_policy }}
       TAG: ${{ fromJSON(needs.plan.outputs.host).tag }}
-      CHANNEL: ${{ vars.UNTITLED_HOST_RELEASE_CHANNEL || 'preview' }}
+      CHANNEL: ${{ vars.UNTITLED_HOST_RELEASE_CHANNEL || 'stable' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

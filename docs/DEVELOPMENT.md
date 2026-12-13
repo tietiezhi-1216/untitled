@@ -350,7 +350,7 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
 
-宿主默认使用 Developer ID Application 和 Hardened Runtime 签名，作为 GitHub 公开预览发布。已有公开版保留自己的标签与资产。若旧公开版来自平行发行线，先通过受保护 PR 把已发布功能整合进 main。审查确认后，将仓库的 Actions 变量 `UNTITLED_ADOPTED_HOST_BASELINE` 设为 `<公开宿主标签>:<审核通过的 main 完整 SHA>`。候选提交应包含这一已审查的提交。后续版本正常沿 main 发布。
+每个公开宿主安装包都使用 Developer ID Application 和 Hardened Runtime 签名，并通过 Apple 公证。日常发行使用三段数字版本号。已有公开版保留自己的标签与资产。若旧公开版来自平行发行线，先通过受保护 PR 把已发布功能整合进 main。审查确认后，将仓库的 Actions 变量 `UNTITLED_ADOPTED_HOST_BASELINE` 设为 `<公开宿主标签>:<审核通过的 main 完整 SHA>`。候选提交应包含这一已审查的提交。后续版本正常沿 main 发布。
 
 在只允许受保护分支的 `release` 环境配置签名私钥和密码。仓库当前只有 main 受保护。使用同一 Apple 团队的 Developer ID Application 证书保留应用签名身份。[GitHub 签名环境](https://github.com/tietiezhi-1216/untitled/settings/environments) · [GitHub 证书配置](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)
 
@@ -358,12 +358,12 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 | --- | --- | --- |
 | `release` 环境 Secret | `UNTITLED_DEVELOPER_ID_P12` | 含配对私钥的 Developer ID Application 证书，按 Base64 编码的 `.p12` |
 | `release` 环境 Secret | `UNTITLED_DEVELOPER_ID_PASSWORD` | `.p12` 导出密码 |
-| 仓库 Actions 变量 | `UNTITLED_HOST_RELEASE_CHANNEL` | 默认 `preview`。正式分发设为 `stable` |
-| `release` 环境变量 | `UNTITLED_DEVELOPER_ID_TEAM` | Apple Developer Team ID，预览可用来核对团队，正式版必填 |
-| `release` 环境 Secret | `UNTITLED_NOTARY_APPLE_ID` | 正式版公证用的 Apple ID |
-| `release` 环境 Secret | `UNTITLED_NOTARY_PASSWORD` | 该 Apple ID 的专用密码，正式版公证用 |
+| 仓库 Actions 变量 | `UNTITLED_HOST_RELEASE_CHANNEL` | 日常发行默认 `stable`。批准的历史补发可用 `preview` 标记，签名与公证要求相同 |
+| `release` 环境变量 | `UNTITLED_DEVELOPER_ID_TEAM` | Apple Developer Team ID，必填，用于验证签名和提交公证 |
+| `release` 环境 Secret | `UNTITLED_NOTARY_APPLE_ID` | 用于提交公证的 Apple ID |
+| `release` 环境 Secret | `UNTITLED_NOTARY_PASSWORD` | 该 Apple ID 的 App 专用密码 |
 
-签名 job 使用临时 keychain。正式版还会提交 Apple 公证、将票据 staple 到应用并在打包时校验。草稿的 ZIP 和校验文件齐备后才公开，流水线再走公开下载链接复核 SHA-256。宿主预览和插件 Release 保持各自的标签，正式宿主 Release 才进入宿主更新渠道。
+签名 job 使用临时钥匙串。公证状态须为 `Accepted`，票据须装订到应用。打包后重新解压，验签并验证票据及 Gatekeeper 分发检查。任何一步失败都会停止宿主发包。草稿的 ZIP 和校验文件齐备后才公开，流水线再通过公开下载链接复核 SHA-256。软件更新按宿主版本号比较公开发行记录。
 
 初装时可以先演练发布计划和合并提交的 CI。真实发布受阻时，在修复配置后重跑失败 job；也可用相同的受保护提交重新触发。已有公开版保持对应的渠道。上传中断可续用同一草稿里的已上传 ZIP。遇到标签冲突或异常草稿时，先核对 GitHub 上的目标提交和上传记录。
 
@@ -373,14 +373,14 @@ gh workflow run release.yml --ref main -f source_sha="$MERGE_SHA" -f dry_run=tru
 
 主线已进入更新版本、仍需补发指定旧版本时，先在受保护 PR 中更新 `.github/approved-release-sources.json`，记录精确候选提交、它包含的公开宿主基线及本次允许发布的标签。手动启动主线 workflow 并设 `approved_source=true`。流水线仍在同一候选提交重新执行 Swift 测试、打包及 Xcode 构建。该入口只发布已记录的版本，适用于日常自动发布暂停期间的单次发布。 当已有更新的公开宿主时，批准记录可用 `allow_older_preview` 补发明确指定的预览。预览由已公开的旧基线继续构建。成对补发会先核对公开宿主的下载，再发布配对插件。
 
-独立发行线有已验证的旧候选提交时，仍可在本机沿该发行线完成签名和打包。标签须指向实际 CI 验证、签名和打包的提交。正式版先完成 Apple 公证及 stapling，公开预览追加 `--preview`，并标明签名、公证及验收范围。
+独立发行线有已验证的旧候选提交时，仍可在本机沿该发行线完成签名和打包。标签须指向实际 CI 验证、签名和打包的提交。先签名并完成 Apple 公证及票据装订，再用打包脚本验证分发包。证书与本机钥匙串中的公证配置见 [签发机说明](RELEASE-WORKER.md)。
 
 ```bash
 ./scripts/build-app.sh release
-python3 scripts/package-app-release.py --app dist/release/Untitled.app --output dist/host-release --require-developer-id
+python3 scripts/package-app-release.py --app dist/release/Untitled.app --output dist/host-release
 ```
 
-通过 `gh release create` 发包后，下载资产并核对 SHA-256。公开预览创建时使用 `--prerelease --latest=false`。应用内的软件更新检查跟踪正式宿主 Release。
+通过 `gh release create` 发包后，下载资产并核对 SHA-256。应用内的软件更新检查按宿主版本号比较公开发行记录，包含 GitHub 上的历史预发布。
 
 ### 插件发行
 

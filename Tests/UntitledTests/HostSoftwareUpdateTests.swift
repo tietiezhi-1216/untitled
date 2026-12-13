@@ -22,7 +22,7 @@ struct HostSoftwareUpdateTests {
         #expect(release("0.14.0").downloadPage(for: development) == nil)
     }
 
-    @Test func sourceChecksReleasesListWithoutCredentialsOrPluginFilterBlindSpots() async throws {
+    @Test func sourceChecksPublicReleaseListWithoutCredentials() async throws {
         let probe = RequestProbe()
         let data = try payloadList([
             releaseObject(tag: "plugin-screenshot-v1.10.2", assets: [asset(name: "screenshot-1.10.2.zip", tag: "plugin-screenshot-v1.10.2")]),
@@ -36,7 +36,7 @@ struct HostSoftwareUpdateTests {
         guard case .release(let result) = try await client.check() else { Issue.record("Expected host release"); return }
         #expect(result.version == "0.14.0" && result.hasCompatibleArchive)
         let requests = await probe.requests
-        #expect(requests.count == 1 && requests[0].url?.absoluteString == "https://api.github.com/repos/tietiezhi-1216/untitled/releases?per_page=100")
+        #expect(requests.count == 1 && requests[0].url?.absoluteString == "https://api.github.com/repos/tietiezhi-1216/untitled/releases?per_page=100&page=1")
         #expect(requests[0].httpMethod == "GET")
         #expect(requests[0].value(forHTTPHeaderField: "Authorization") == nil)
         #expect(requests[0].value(forHTTPHeaderField: "Cookie") == nil)
@@ -94,10 +94,31 @@ struct HostSoftwareUpdateTests {
         for bad in [Data("not JSON".utf8), singleObject, Data(repeating: 65, count: HostUpdateClient.maximumBytes + 1)] {
             await #expect(throws: HostUpdateError.self) { try await client(bad).check() }
         }
-        let tooManyReleases = try payloadList((0..<257).map { _ in releaseObject(tag: "plugin-x-v1.0.0") })
+        let tooManyReleases = try payloadList((0..<101).map { _ in releaseObject(tag: "plugin-x-v1.0.0") })
         await #expect(throws: HostUpdateError.self) { try await client(tooManyReleases).check() }
         let tooManyAssets = try payload(assets: (0..<257).map { _ in asset() })
         await #expect(throws: HostUpdateError.self) { try await client(tooManyAssets).check() }
+    }
+
+    @Test func checksLaterPagesBeforeChoosingAnUpdate() async throws {
+        let probe = RequestProbe()
+        let firstPage = try payloadList([releaseObject(tag: "v0.20.9")]
+            + (0..<99).map { releaseObject(tag: "plugin-example-v1.0.\($0)") })
+        let secondPage = try payloadList([
+            releaseObject(tag: "0.20.10", assets: []),
+            releaseObject(tag: "v0.20.10", prerelease: true),
+        ])
+        let client = HostUpdateClient(architecture: .arm64, loader: { request, limit in
+            await probe.record(request, limit: limit)
+            let isFirstPage = request.url?.query == "per_page=100&page=1"
+            return .init(url: request.url!, status: 200, data: isFirstPage ? firstPage : secondPage)
+        })
+        guard case .release(let release) = try await client.check() else { Issue.record("Missing paginated release"); return }
+        #expect(release.version == "0.20.10")
+        #expect(release.downloadPage(for: .init(version: "0.20.9", build: nil))?.lastPathComponent == "v0.20.10")
+        let queries = await probe.requests.map { $0.url?.query }
+        #expect(queries == ["per_page=100&page=1", "per_page=100&page=2"])
+        #expect(await probe.limits == [HostUpdateClient.maximumBytes, HostUpdateClient.maximumBytes - firstPage.count])
     }
 
     @Test func errorsAndAbsentReleasesAreNotReportedAsCurrent() async throws {
