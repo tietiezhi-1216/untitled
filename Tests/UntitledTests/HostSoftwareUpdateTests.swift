@@ -22,9 +22,13 @@ struct HostSoftwareUpdateTests {
         #expect(release("0.14.0").downloadPage(for: development) == nil)
     }
 
-    @Test func sourceIsHostRepositoryStableEndpointWithoutCredentialsOrPluginCatalog() async throws {
+    @Test func sourceChecksPublicReleaseListWithoutCredentials() async throws {
         let probe = RequestProbe()
-        let data = try payload()
+        let data = try payloadList([
+            releaseObject(tag: "plugin-screenshot-v1.10.2", assets: [asset(name: "screenshot-1.10.2.zip", tag: "plugin-screenshot-v1.10.2")]),
+            releaseObject(tag: "v0.14.0", prerelease: true),
+            releaseObject(tag: "v0.5.3", prerelease: false),
+        ])
         let client = HostUpdateClient(architecture: .arm64, loader: { request, limit in
             await probe.record(request, limit: limit)
             return .init(url: request.url!, status: 200, data: data)
@@ -32,7 +36,7 @@ struct HostSoftwareUpdateTests {
         guard case .release(let result) = try await client.check() else { Issue.record("Expected host release"); return }
         #expect(result.version == "0.14.0" && result.hasCompatibleArchive)
         let requests = await probe.requests
-        #expect(requests.count == 1 && requests[0].url?.absoluteString == "https://api.github.com/repos/tietiezhi-1216/untitled/releases/latest")
+        #expect(requests.count == 1 && requests[0].url?.absoluteString == "https://api.github.com/repos/tietiezhi-1216/untitled/releases?per_page=100&page=1")
         #expect(requests[0].httpMethod == "GET")
         #expect(requests[0].value(forHTTPHeaderField: "Authorization") == nil)
         #expect(requests[0].value(forHTTPHeaderField: "Cookie") == nil)
@@ -53,25 +57,71 @@ struct HostSoftwareUpdateTests {
         }
         #expect(await probe.requests.isEmpty)
         let data = try payload()
-        let redirected = HostUpdateClient(loader: { _, _ in .init(url: URL(string: "https://example.com/releases/latest")!, status: 200, data: data) })
+        let redirected = HostUpdateClient(loader: { _, _ in .init(url: URL(string: "https://example.com/releases")!, status: 200, data: data) })
         await #expect(throws: HostUpdateError.self) { try await redirected.check() }
         let mismatched = try payload(page: "https://github.com/another/repository/releases/tag/v0.14.0")
         await #expect(throws: HostUpdateError.self) { try await client(mismatched).check() }
     }
 
-    @Test func stablePayloadRejectsPrereleasesDraftsMalformedVersionsAndOversizedMetadata() async throws {
-        for tag in ["v1.2", "v1.2.3-beta", "v01.2.3", "v1.2.3/other", "v9999999999999999999999999999999.2.3"] {
-            let data = try payload(tag: tag)
-            await #expect(throws: HostUpdateError.self) { try await client(data).check() }
+    @Test func versionComparisonIncludesPrereleasesIgnoresDraftsAndPluginsAndRejectsCorruptPayloads() async throws {
+        // Selects highest numeric semantic version regardless of prerelease flag or array order.
+        let ordered = try payloadList([
+            releaseObject(tag: "v0.13.9", prerelease: false),
+            releaseObject(tag: "plugin-speech-v9.9.9", assets: []),
+            releaseObject(tag: "v0.14.1", draft: true),
+            releaseObject(tag: "v0.14.0", prerelease: true),
+            releaseObject(tag: "v0.9.2", prerelease: false),
+        ])
+        guard case .release(let picked) = try await client(ordered).check() else { Issue.record("Missing release"); return }
+        #expect(picked.version == "0.14.0")
+
+        // When only drafts, plugins, or non-three-part tags exist, report .unpublished.
+        for emptyTag in ["v1.2", "v1.2.3-beta", "v01.2.3", "v1.2.3/other", "v9999999999999999999999999999999.2.3", "plugin-capture-v1.0.0"] {
+            let data = try payload(tag: emptyTag)
+            #expect(try await client(data).check() == .unpublished)
         }
-        for data in [try payload(draft: true), try payload(prerelease: true), Data("not JSON".utf8), Data(repeating: 65, count: HostUpdateClient.maximumBytes + 1)] {
-            await #expect(throws: HostUpdateError.self) { try await client(data).check() }
+        #expect(try await client(try payload(draft: true)).check() == .unpublished)
+        #expect(try await client(try payloadList([])).check() == .unpublished)
+
+        // Single prerelease IS returned normally.
+        guard case .release(let pre) = try await client(try payload(tag: "v0.20.12", prerelease: true)).check() else {
+            Issue.record("Expected prerelease to be surfaced"); return
         }
-        let tooMany = try payload(assets: (0..<257).map { _ in asset() })
-        await #expect(throws: HostUpdateError.self) { try await client(tooMany).check() }
+        #expect(pre.version == "0.20.12")
+
+        // Malformed JSON, single-object instead of array, oversized payload, too many releases/assets still fail closed.
+        let singleObject = try JSONSerialization.data(withJSONObject: releaseObject(tag: "v0.14.0"))
+        for bad in [Data("not JSON".utf8), singleObject, Data(repeating: 65, count: HostUpdateClient.maximumBytes + 1)] {
+            await #expect(throws: HostUpdateError.self) { try await client(bad).check() }
+        }
+        let tooManyReleases = try payloadList((0..<101).map { _ in releaseObject(tag: "plugin-x-v1.0.0") })
+        await #expect(throws: HostUpdateError.self) { try await client(tooManyReleases).check() }
+        let tooManyAssets = try payload(assets: (0..<257).map { _ in asset() })
+        await #expect(throws: HostUpdateError.self) { try await client(tooManyAssets).check() }
     }
 
-    @Test func errorsAndAbsentStableReleasesAreNotReportedAsCurrent() async throws {
+    @Test func checksLaterPagesBeforeChoosingAnUpdate() async throws {
+        let probe = RequestProbe()
+        let firstPage = try payloadList([releaseObject(tag: "v0.20.9")]
+            + (0..<99).map { releaseObject(tag: "plugin-example-v1.0.\($0)") })
+        let secondPage = try payloadList([
+            releaseObject(tag: "0.20.10", assets: []),
+            releaseObject(tag: "v0.20.10", prerelease: true),
+        ])
+        let client = HostUpdateClient(architecture: .arm64, loader: { request, limit in
+            await probe.record(request, limit: limit)
+            let isFirstPage = request.url?.query == "per_page=100&page=1"
+            return .init(url: request.url!, status: 200, data: isFirstPage ? firstPage : secondPage)
+        })
+        guard case .release(let release) = try await client.check() else { Issue.record("Missing paginated release"); return }
+        #expect(release.version == "0.20.10")
+        #expect(release.downloadPage(for: .init(version: "0.20.9", build: nil))?.lastPathComponent == "v0.20.10")
+        let queries = await probe.requests.map { $0.url?.query }
+        #expect(queries == ["per_page=100&page=1", "per_page=100&page=2"])
+        #expect(await probe.limits == [HostUpdateClient.maximumBytes, HostUpdateClient.maximumBytes - firstPage.count])
+    }
+
+    @Test func errorsAndAbsentReleasesAreNotReportedAsCurrent() async throws {
         #expect(try await client(Data(), status: 404).check() == .unpublished)
         for code in [403, 429, 500, 301] {
             await #expect(throws: HostUpdateError.self) { try await client(Data(), status: code).check() }
@@ -113,12 +163,15 @@ struct HostSoftwareUpdateTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_HOST_UPDATE_NETWORK_TEST"] == "1"))
-    func publishedStableChannelCanBeReadWithoutDownloadingAnApplication() async throws {
+    func publishedReleasesCanBeCheckedByVersionNumberWithoutDownloadingAnApplication() async throws {
         let report = try await HostUpdateClient().check()
-        if case .release(let release) = report {
-            #expect(Version(release.version) != nil && release.pageURL.host == "github.com")
-            print("Public host-update metadata: " + release.version)
+        guard case .release(let release) = report else {
+            Issue.record("Expected published host release"); return
         }
+        let parsed = try #require(Version(release.version))
+        let baseline = try #require(Version("0.20.11"))
+        #expect(parsed >= baseline && release.pageURL.host == "github.com" && release.hasCompatibleArchive)
+        print("Public host-update metadata: " + release.version)
     }
 
     @Test func checkingIsLazySingleFlightAndCancellationDrainsBeforeAnotherCheck() async throws {
@@ -194,15 +247,24 @@ struct HostSoftwareUpdateTests {
               pageURL: HostInfo.repository.appendingPathComponent("releases/tag/v" + version), hasCompatibleArchive: archive)
     }
     private func asset(name: String = "Untitled-macOS-arm64-v0.14.0.zip", state: String = "uploaded", size: Int = 123,
-                       url: String? = nil) -> [String: Any] {
+                       tag: String = "v0.14.0", url: String? = nil) -> [String: Any] {
         ["name": name, "state": state, "size": size,
-         "browser_download_url": url ?? "https://github.com/tietiezhi-1216/untitled/releases/download/v0.14.0/\(name)"]
+         "browser_download_url": url ?? "https://github.com/tietiezhi-1216/untitled/releases/download/\(tag)/\(name)"]
+    }
+    private func releaseObject(tag: String = "v0.14.0", draft: Bool = false, prerelease: Bool = false, page: String? = nil,
+                               notes: String = "# Changes\n\n- Update", assets: [[String: Any]]? = nil, name: String = "Release") -> [String: Any] {
+        let defaultAssetName = "Untitled-macOS-arm64-\(tag).zip"
+        return ["tag_name": tag, "name": name, "body": notes,
+                "published_at": "2026-11-10T05:52:55Z", "html_url": page ?? "https://github.com/tietiezhi-1216/untitled/releases/tag/\(tag)",
+                "draft": draft, "prerelease": prerelease,
+                "assets": assets ?? [asset(name: defaultAssetName, tag: tag)]]
     }
     private func payload(tag: String = "v0.14.0", draft: Bool = false, prerelease: Bool = false, page: String? = nil,
                          notes: String = "# Changes\n\n- Update", assets: [[String: Any]]? = nil, name: String = "Release") throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["tag_name": tag, "name": name, "body": notes,
-            "published_at": "2026-11-10T05:52:55Z", "html_url": page ?? "https://github.com/tietiezhi-1216/untitled/releases/tag/\(tag)",
-            "draft": draft, "prerelease": prerelease, "assets": assets ?? [asset()]])
+        try payloadList([releaseObject(tag: tag, draft: draft, prerelease: prerelease, page: page, notes: notes, assets: assets, name: name)])
+    }
+    private func payloadList(_ items: [[String: Any]]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: items)
     }
     private func client(_ data: Data, status: Int = 200, architecture: HostUpdateArchitecture = .arm64) -> HostUpdateClient {
         HostUpdateClient(architecture: architecture, loader: { request, _ in .init(url: request.url!, status: status, data: data) })

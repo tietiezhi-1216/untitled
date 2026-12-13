@@ -52,7 +52,7 @@ enum HostUpdateError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidSource: "更新来源无效，请前往项目发布页确认。"
-        case .invalidRelease: "正式版信息不完整或来源不匹配，请稍后重试。"
+        case .invalidRelease: "版本信息不完整或来源不匹配，请稍后重试。"
         case .tooLarge: "发布信息超过大小限制，请前往发布页查看。"
         case .rateLimited: "GitHub 暂时限制了更新请求，请稍后重试或查看发布记录。"
         case .http(let code): "发布服务暂时不可用（HTTP \(code)），请稍后重试。"
@@ -73,7 +73,9 @@ protocol HostUpdateChecking: Sendable {
 
 /// Manual, metadata-only requests. No credentials, cookies, downloads, polling or installer.
 struct HostUpdateClient: HostUpdateChecking {
-    static let maximumBytes = 1024 * 1024
+    static let maximumBytes = 4 * 1024 * 1024
+    private static let pageSize = 100
+    private static let maximumPages = 20
     static let maximumNoteBytes = 16 * 1024
     typealias Loader = @Sendable (URLRequest, Int) async throws -> HostUpdateHTTPResponse
     let repository: URL
@@ -91,40 +93,95 @@ struct HostUpdateClient: HostUpdateChecking {
               components.allSatisfy({ $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil })
         else { throw HostUpdateError.invalidSource }
         let repoPath = components.joined(separator: "/")
-        let endpoint = URL(string: "https://api.github.com/repos/\(repoPath)/releases/latest")!
+        var best: Candidate?
+        var remainingBytes = Self.maximumBytes
+        for page in 1...Self.maximumPages {
+            try Task.checkCancellation()
+            let payloads = try await releases(repoPath: repoPath, page: page, remainingBytes: &remainingBytes)
+            for payload in payloads {
+                guard let candidate = try hostCandidate(from: payload, repoPath: repoPath) else { continue }
+                if best.map({ Self.isHigherCandidate(candidate, than: $0) }) != false {
+                    best = candidate
+                }
+            }
+            if payloads.count < Self.pageSize {
+                return best.map { .release($0.release) } ?? .unpublished
+            }
+        }
+        throw HostUpdateError.tooLarge
+    }
+
+    private func releases(repoPath: String, page: Int, remainingBytes: inout Int) async throws -> [Payload] {
+        guard remainingBytes > 0 else { throw HostUpdateError.tooLarge }
+        let endpoint = URL(string: "https://api.github.com/repos/\(repoPath)/releases?per_page=\(Self.pageSize)&page=\(page)")!
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("Untitled/\(HostInfo.version)", forHTTPHeaderField: "User-Agent")
-        let response = try await loader(request, Self.maximumBytes)
+        let response = try await loader(request, remainingBytes)
         try Task.checkCancellation()
         guard response.url == endpoint else { throw HostUpdateError.invalidSource }
-        if response.status == 404 { return .unpublished }
+        if response.status == 404 && page == 1 { return [] }
         if response.status == 403 || response.status == 429 { throw HostUpdateError.rateLimited }
         guard response.status == 200 else { throw HostUpdateError.http(response.status) }
-        guard response.data.count <= Self.maximumBytes else { throw HostUpdateError.tooLarge }
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        guard let release = try? decoder.decode(Payload.self, from: response.data), !release.draft, !release.prerelease,
-              release.assets.count <= 256, release.tag_name.utf8.count <= 64 else { throw HostUpdateError.invalidRelease }
-        let version = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
+        guard response.data.count <= remainingBytes else { throw HostUpdateError.tooLarge }
+        remainingBytes -= response.data.count
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let payloads = try? decoder.decode([Payload].self, from: response.data),
+              payloads.count <= Self.pageSize else {
+            throw HostUpdateError.invalidRelease
+        }
+        return payloads
+    }
+
+    private struct Candidate {
+        let parsed: Version
+        let release: HostSoftwareRelease
+    }
+
+    private func hostCandidate(from payload: Payload, repoPath: String) throws -> Candidate? {
+        guard !payload.draft, payload.published_at != nil else { return nil }
+        let tag = payload.tag_name
+        guard tag.utf8.count <= 64, !tag.hasPrefix("plugin-") else { return nil }
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         guard version.range(of: #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#, options: .regularExpression) != nil,
-              Version(version) != nil else { throw HostUpdateError.invalidRelease }
-        let page = URL(string: "https://github.com/\(repoPath)/releases/tag/\(release.tag_name)")!
-        guard release.html_url == page else { throw HostUpdateError.invalidSource }
-        let compatible = release.assets.contains { asset in
+              let parsedVersion = Version(version) else {
+            return nil
+        }
+        guard payload.assets.count <= 256 else { throw HostUpdateError.invalidRelease }
+        let page = URL(string: "https://github.com/\(repoPath)/releases/tag/\(tag)")!
+        guard payload.html_url == page else { throw HostUpdateError.invalidSource }
+        let compatible = payload.assets.contains { asset in
             guard asset.state == "uploaded", asset.size > 0 else { return false }
             let names = [architecture.rawValue, "universal"].flatMap { arch in
-                ["zip", "dmg"].map { "Untitled-macOS-\(arch)-\(release.tag_name).\($0)" }
+                ["zip", "dmg"].map { "Untitled-macOS-\(arch)-\(tag).\($0)" }
             }
             return names.contains(asset.name) && asset.browser_download_url ==
-                URL(string: "https://github.com/\(repoPath)/releases/download/\(release.tag_name)/\(asset.name)")
+                URL(string: "https://github.com/\(repoPath)/releases/download/\(tag)/\(asset.name)")
         }
-        let notes = release.body ?? ""
+        let notes = payload.body ?? ""
         let truncated = notes.utf8.count > Self.maximumNoteBytes
-        return .release(HostSoftwareRelease(version: version,
-            title: Self.boundedText(release.name ?? release.tag_name, maximumBytes: 320),
-            notes: Self.boundedText(notes, maximumBytes: Self.maximumNoteBytes), notesTruncated: truncated,
-            publishedAt: release.published_at, pageURL: page, hasCompatibleArchive: compatible))
+        let release = HostSoftwareRelease(
+            version: version,
+            title: Self.boundedText(payload.name ?? tag, maximumBytes: 320),
+            notes: Self.boundedText(notes, maximumBytes: Self.maximumNoteBytes),
+            notesTruncated: truncated,
+            publishedAt: payload.published_at,
+            pageURL: page,
+            hasCompatibleArchive: compatible
+        )
+        return Candidate(parsed: parsedVersion, release: release)
+    }
+
+    private static func isHigherCandidate(_ candidate: Candidate, than existing: Candidate) -> Bool {
+        if candidate.parsed != existing.parsed {
+            return candidate.parsed > existing.parsed
+        }
+        if candidate.release.hasCompatibleArchive != existing.release.hasCompatibleArchive {
+            return candidate.release.hasCompatibleArchive
+        }
+        return (candidate.release.publishedAt ?? .distantPast) > (existing.release.publishedAt ?? .distantPast)
     }
 
     private static func boundedText(_ text: String, maximumBytes: Int) -> String {
@@ -139,7 +196,6 @@ struct HostUpdateClient: HostUpdateChecking {
         let published_at: Date?
         let html_url: URL
         let draft: Bool
-        let prerelease: Bool
         let assets: [Asset]
     }
     private struct Asset: Decodable {

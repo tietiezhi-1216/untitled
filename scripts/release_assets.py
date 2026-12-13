@@ -181,7 +181,9 @@ def publish(repository, source, tag, releases, release, directory, channel, mini
     if len(archives) != 1:
         raise ValueError(f"Expected one ZIP for {tag} in the packaging directory")
     archive = archives[0]
-    marker = f"<!-- untitled-release:{source}:{tag} -->"
+    # Older preview drafts could already contain a ZIP built without notarization.
+    marker_kind = "untitled-notarized-release" if preview else "untitled-release"
+    marker = f"<!-- {marker_kind}:{source}:{tag} -->"
     if release and marker not in (release["body"] or "").splitlines():
         raise ValueError(f"Release {tag} is an existing draft from another publication")
     staged = {asset["name"]: asset["state"] for asset in release["assets"]} if release else {}
@@ -216,12 +218,10 @@ def publish(repository, source, tag, releases, release, directory, channel, mini
             title = f"{slug} {version}" if slug else f"Untitled {version}" + (" Preview" if preview else "")
             if slug:
                 description = f"声明式插件 ZIP。最低宿主版本为 Untitled {minimum}。"
-            elif preview:
-                description = "Developer ID 签名公开预览。未提交 Apple 公证。"
-                if approval.get("allow_older_preview") is True:
-                    description += " 此预览用于补发指定版本。"
             else:
-                description = "Developer ID 签名正式版，已完成 Apple 公证。"
+                description = "已使用 Developer ID 签名并通过 Apple 公证。"
+                if preview and approval.get("allow_older_preview") is True:
+                    description += " 此预览用于补发指定版本。"
             notes = f"{description}\n\n源码提交：{source}\n\n{marker}"
             flags = ["--prerelease"] if preview else []
             command("gh", "release", "create", tag, "--repo", repository, "--draft", "--verify-tag",
@@ -248,7 +248,7 @@ def main():
     parser.add_argument("--source", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--directory", type=Path)
-    parser.add_argument("--channel", choices=("preview", "stable"), default="preview")
+    parser.add_argument("--channel", choices=("preview", "stable"), default="stable")
     parser.add_argument("--minimum")
     parser.add_argument("--source-policy", choices=("main", "approved"), default="main")
     args = parser.parse_args()

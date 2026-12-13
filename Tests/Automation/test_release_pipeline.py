@@ -20,6 +20,9 @@ import release_plan
 spec = importlib.util.spec_from_file_location("deliver_agent_task", scripts / "deliver-agent-task.py")
 delivery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(delivery)
+package_spec = importlib.util.spec_from_file_location("package_app_release", scripts / "package-app-release.py")
+packaging = importlib.util.module_from_spec(package_spec)
+package_spec.loader.exec_module(packaging)
 sys.path.remove(str(scripts))
 
 SOURCE = "a" * 40
@@ -292,6 +295,48 @@ class ReleaseAssetsTests(unittest.TestCase):
                     repository, releases[1:], SOURCE, "1.0.1", "", "preview", approval)
             release_assets.require_host_release_baseline(repository, releases, SOURCE, "1.0.1", "", "preview", approval)
             tag_source.assert_called_once_with(repository, "v1.0.0")
+
+
+class HostPackagingTests(unittest.TestCase):
+    def test_public_archive_requires_ticket_and_distribution_validation_after_extraction(self):
+        for failure in ("stapler", "distribution", None):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                app = root / "Untitled.app"
+                (app / "Contents").mkdir(parents=True)
+                (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleIdentifier": "com.untitled.app", "CFBundleExecutable": "Untitled",
+                    "CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "10",
+                }))
+                output = root / "package"
+
+                def run(*args):
+                    signature = "Authority=Developer ID Application: Fixture\nCodeDirectory flags=(runtime)\nTeamIdentifier=TESTTEAM"
+                    if args[:2] == ("/usr/bin/codesign", "-dv"):
+                        return subprocess.CompletedProcess(args, 0, stderr=signature)
+                    if args[0] == "/usr/bin/lipo":
+                        return subprocess.CompletedProcess(args, 0, stdout="arm64")
+                    if args[:2] == ("/usr/bin/ditto", "-c"):
+                        args[-1].write_bytes(b"verified archive fixture")
+                    if failure and failure in args:
+                        raise subprocess.CalledProcessError(1, args)
+                    return subprocess.CompletedProcess(args, 0)
+
+                with patch.object(packaging, "run", side_effect=run) as commands, contextlib.redirect_stdout(io.StringIO()):
+                    if failure:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            packaging.package(app, output, "TESTTEAM")
+                        self.assertFalse(output.exists())
+                    else:
+                        packaging.package(app, output, "TESTTEAM")
+                        calls = [call.args for call in commands.call_args_list]
+                        tickets = [args[-1] for args in calls if args[:3] == ("/usr/bin/xcrun", "stapler", "validate")]
+                        self.assertEqual(len(tickets), 2)
+                        self.assertEqual(tickets[0], app.resolve())
+                        self.assertNotEqual(tickets[1], tickets[0])
+                        self.assertIn(("/usr/bin/syspolicy_check", "distribution", tickets[1]), calls)
+                        self.assertTrue((output / "Untitled-macOS-arm64-v1.2.3.zip").is_file())
+                        self.assertTrue((output / "SHA256SUMS.txt").is_file())
 
 
 class LocalFinishTests(GitFixture):
