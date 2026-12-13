@@ -2,17 +2,18 @@ import Foundation
 
 package enum HostInfo {
     package static let name = "Untitled"
-    package static let version = "0.20.12"
+    package static let version = "0.20.13"
     package static let bundleIdentifier = "com.untitled.app"
     package static let repository = URL(string: "https://github.com/tietiezhi-1216/untitled")!
 }
 
 package enum PluginError: LocalizedError {
     case invalid(String)
+    case network(String)
 
     package var errorDescription: String? {
         switch self {
-        case .invalid(let message): message
+        case .invalid(let message), .network(let message): message
         }
     }
 }

@@ -177,7 +177,7 @@ private actor WeChatASRWorker {
 
         let addedBytes = encodedFrames.reduce(0) { $0 + $1.count }
         guard pendingBytes + addedBytes <= DoubaoASRLimits.preconnectAudioBytes else {
-            let overflow = PluginError.invalid("微信听写发送缓冲超过上限，请检查网络连接。")
+            let overflow = PluginError.network("微信听写发送缓冲超过上限，请检查网络连接。")
             fail(overflow, invalidateCredentials: false, transportFailed: false)
             throw overflow
         }
@@ -231,7 +231,7 @@ private actor WeChatASRWorker {
                 }
                 let now = clock.now
                 if now >= deadline {
-                    throw PluginError.invalid("微信未确认定稿。已收到的草稿保留在面板中。")
+                    throw PluginError.network("微信未确认定稿。已收到的草稿保留在面板中。")
                 }
                 if now >= nextPoll {
                     try await sendEndPoll()
@@ -629,6 +629,10 @@ private actor WeChatASRWorker {
         }
         if let pluginError = error as? PluginError {
             return pluginError
+        }
+        if let localized = error as? LocalizedError, let description = localized.errorDescription,
+           description.contains("检查网络") {
+            return PluginError.network(description)
         }
         return WeChatASRStandbyPool.serviceError
     }
