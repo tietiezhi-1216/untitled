@@ -691,21 +691,62 @@ import UntitledCore
         #expect(d.target.writes.isEmpty && d.target.finalCalls == 0 && d.targetCaptures == 0 && d.copies.isEmpty && c.history.entries.isEmpty)
     }
 
-    @Test @MainActor func networkFailureAndPermissionRevocationStopAudio() async throws {
+    @Test @MainActor func networkFailureKeepsRecoverableDraftWithoutSubmitting() async throws {
         let dependencies = Dependencies()
         let controller = dependencies.allowedController()
         try controller.toggle()
         try await wait { controller.phase == .listening }
-        dependencies.sessions[0].onFailure?(PluginError.invalid("模拟断网"))
+        dependencies.sessions[0].onTranscript?("网络断开前已经识别的半句")
+        dependencies.sessions[0].onFailure?(PluginError.network("模拟断网"))
         #expect(controller.phase == .idle)
         #expect(dependencies.microphones[0].stopped > 0)
-        #expect(controller.notice == "模拟断网" && controller.history.entries.isEmpty)
+        #expect(controller.recoverableDraft == "网络断开前已经识别的半句")
+        #expect(controller.notice.contains("连接中断/网络失败") && controller.notice.contains("已保留未定稿草稿"))
+        #expect(controller.notice.contains("模拟断网") && controller.history.entries.isEmpty)
+        #expect(dependencies.target.writes.isEmpty && dependencies.target.finalCalls == 0 && dependencies.copies.isEmpty)
+
+        // The draft survives until a new dictation gesture explicitly replaces it.
         try controller.toggle()
+        #expect(controller.recoverableDraft.isEmpty)
         try await wait { controller.phase == .listening }
         controller.requirePermissions = { _ in throw HostPermissionError.missing }
         try await wait { controller.phase == .idle }
         #expect(dependencies.microphones[1].stopped > 0)
         #expect(dependencies.sessions[1].cancelled > 0)
+        #expect(controller.recoverableDraft.isEmpty)
+    }
+
+    @Test @MainActor func weChatNetworkErrorTextKeepsRecoverableDraft() async throws {
+        let dependencies = Dependencies()
+        let controller = dependencies.allowedController()
+        try controller.toggle()
+        try await wait { controller.phase == .listening }
+        dependencies.sessions[0].onTranscript?("微信断网前已转写")
+        dependencies.sessions[0].onFailure?(WeChatASRStandbyPool.serviceError)
+        #expect(controller.recoverableDraft == "微信断网前已转写")
+        #expect(controller.notice.contains("请检查网络") && controller.notice.contains("已保留未定稿草稿"))
+        #expect(dependencies.target.writes.isEmpty && dependencies.copies.isEmpty && controller.history.entries.isEmpty)
+    }
+
+    @Test @MainActor func userCancellationAndPermissionFailureNeverRetainPartialDraft() async throws {
+        let dependencies = Dependencies()
+        let controller = dependencies.allowedController()
+        try controller.toggle()
+        try await wait { controller.phase == .listening }
+        dependencies.sessions[0].onTranscript?("用户主动取消前的半句")
+        controller.cancel()
+        #expect(controller.phase == .idle && controller.recoverableDraft.isEmpty)
+        #expect(controller.notice == "听写已取消。")
+        #expect(dependencies.target.writes.isEmpty && dependencies.copies.isEmpty && controller.history.entries.isEmpty)
+
+        try controller.toggle()
+        try await wait { controller.phase == .listening }
+        dependencies.sessions[1].onTranscript?("权限失效前的半句")
+        controller.requirePermissions = { _ in throw HostPermissionError.missing }
+        try await wait { controller.phase == .idle }
+        #expect(controller.recoverableDraft.isEmpty)
+        #expect(controller.notice == "权限已失效，听写已停止。")
+        #expect(dependencies.target.writes.isEmpty && dependencies.copies.isEmpty && controller.history.entries.isEmpty)
     }
 
     @Test @MainActor func panelActionWorksWithoutAccessibilityAndNeverPresentsPermissionManagement() async throws {

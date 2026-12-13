@@ -246,7 +246,7 @@ actor WeChatASRStandbyPool {
     static let shared = WeChatASRStandbyPool()
 
     static var serviceError: PluginError {
-        .invalid("微信语音服务暂时不可用，请检查网络后重试，或在语音输入设置中切换为豆包。")
+        .network("微信语音服务暂时不可用，请检查网络后重试，或在语音输入设置中切换为豆包。")
     }
 
     private let makeTransport: @Sendable () -> any WeChatASRTransport

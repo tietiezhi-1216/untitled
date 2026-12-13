@@ -96,6 +96,20 @@ private struct DictationSessionView: View {
                         .buttonStyle(.borderedProminent).disabled(controller.phase == .finishing)
                 }
             }
+            if !controller.recoverableDraft.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("未定稿草稿（网络失败，请检查网络；未写入输入框或历史）")
+                        .font(.caption.weight(.medium))
+                    HStack(alignment: .top) {
+                        Text(controller.recoverableDraft).lineLimit(3).textSelection(.enabled)
+                        Spacer(minLength: 8)
+                        Button("复制草稿") {
+                            do { try DictationClipboard.write(controller.recoverableDraft) } catch { store.handleExecutionError(error) }
+                        }.controlSize(.small)
+                    }
+                }
+            }
             let text = controller.resultText
             if !text.isEmpty && (controller.finalResultID == nil || controller.finalResultID != history.entries.first?.id) {
                 Divider()

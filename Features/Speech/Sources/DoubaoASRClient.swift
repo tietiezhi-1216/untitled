@@ -71,7 +71,7 @@ struct DoubaoASREnding {
                     if self.resolveEnding(skipCleanup: true) { return }
                     if let start = self.operationStarted, ProcessInfo.processInfo.systemUptime - start > 15 {
                         let message = self.ending == nil ? "豆包语音响应超时，已停止录音；可重新开始。" : "等待豆包定稿超时，已停止；中间草稿保留在面板。"
-                        self.transportFailed(PluginError.invalid(message))
+                        self.transportFailed(PluginError.network(message))
                         return
                     }
                 }
@@ -103,7 +103,7 @@ struct DoubaoASREnding {
                     guard !Task.isCancelled else { return }
                     if error is PluginError { self?.fail(error) }
                     else if error is DecodingError { self?.fail(PluginError.invalid("豆包语音响应无法解析，已停止听写。")) }
-                    else { self?.transportFailed(PluginError.invalid("豆包语音连接中断；未定稿的草稿保留在面板。")) }
+                    else { self?.transportFailed(PluginError.network("豆包语音连接中断；未定稿的草稿保留在面板。")) }
                 }
             }
             let task = try await command("StartTask", expecting: "TaskStarted")
@@ -114,7 +114,7 @@ struct DoubaoASREnding {
         } catch {
             cancel()
             if error is CancellationError || error is PluginError { throw error }
-            throw PluginError.invalid("无法连接豆包语音，请检查网络或稍后重试。")
+            throw PluginError.network("无法连接豆包语音，请检查网络或稍后重试。")
         }
     }
 
@@ -129,7 +129,7 @@ struct DoubaoASREnding {
         do { try await socket.send(.data(DoubaoASRProtocol.request("TaskRequest", taskID: taskID, audio: pcm, sequence: sequence))) }
         catch {
             if Task.isCancelled { throw CancellationError() }
-            throw PluginError.invalid("音频发送失败，已停止听写；请检查网络后重试。")
+            throw PluginError.network("音频发送失败，已停止听写；请检查网络后重试。")
         }
     }
 
@@ -160,7 +160,7 @@ struct DoubaoASREnding {
             } catch {
                 guard !Task.isCancelled, let self, !self.closed else { return }
                 if event == "EndASR", self.ending?.asrEnded == true { return } // Already acknowledged.
-                self.transportFailed(PluginError.invalid("豆包语音结束请求未能送达；请在面板核对已保留的文字。"))
+                self.transportFailed(PluginError.network("豆包语音结束请求未能送达；请在面板核对已保留的文字。"))
             }
         }
     }
@@ -177,7 +177,7 @@ struct DoubaoASREnding {
         // A failure to close a connection cannot invalidate an already sealed result.
         guard !resolveEnding(skipCleanup: true) else { return }
         if ending?.asrEnded == true {
-            fail(PluginError.invalid("豆包已结束识别，但没有返回完整定稿；中间草稿保留在面板。"))
+            fail(PluginError.network("豆包已结束识别，但没有返回完整定稿；中间草稿保留在面板。"))
         } else { fail(error) }
     }
 
@@ -193,7 +193,7 @@ struct DoubaoASREnding {
                 let packet = DoubaoASRProtocol.request(event, taskID: taskID, payload: payload)
                 Task { [weak self, socket] in
                     do { try await socket.send(.data(packet)) }
-                    catch { self?.fail(PluginError.invalid("无法发送豆包语音请求，请检查网络。")) }
+                    catch { self?.fail(PluginError.network("无法发送豆包语音请求，请检查网络。")) }
                 }
             }
         } onCancel: { Task { @MainActor [weak self] in self?.cancel() } }

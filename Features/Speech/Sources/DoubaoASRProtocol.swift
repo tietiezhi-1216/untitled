@@ -195,7 +195,7 @@ struct DoubaoGuestContext: Sendable {
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200,
               response.expectedContentLength <= DoubaoASRLimits.homepageBytes else {
-            throw PluginError.invalid("豆包首页暂时不可用，请检查网络后重试。")
+            throw PluginError.network("豆包首页暂时不可用，请检查网络后重试。")
         }
         var data = Data()
         for try await byte in bytes {

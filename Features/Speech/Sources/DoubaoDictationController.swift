@@ -88,6 +88,9 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     var bubblePreview: String { captionSlice.summary }
     @Published private(set) var lastResult = ""
     @Published private(set) var notice = ""
+    /// Latest stable transcript kept when an unfinished session fails on the network.
+    /// Displayed separately from finals and never written to the input target or history.
+    @Published private(set) var recoverableDraft = ""
     // Only the waveform observes this channel: audio packets must not re-layout the caption or panel.
     let waveReadings = CurrentValueSubject<DictationMeterReading, Never>(.quiet)
     private var meterReader: Task<Void, Never>?
@@ -218,6 +221,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private func start(_ gesture: DictationGesture) throws {
         guard isAllowed() else { throw PluginError.invalid("请先启用语音输入插件。") }
         dismissReceipt(); notice = ""
+        // A new gesture explicitly supersedes the previous round's unconfirmed draft.
+        recoverableDraft = ""
         // No editor/AX or clipboard access on start, during capture, or while waiting for ASR.
         do { try requirePermissions([.microphone]) }
         catch { notice = error.localizedDescription; throw error }
@@ -261,7 +266,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         }
         session.onFailure = { [weak self] error in
             guard let self, self.generation == id, self.finalTextToWrite == nil else { return }
-            self.cancel(message: error.localizedDescription)
+            self.failSession(error, message: error.localizedDescription)
         }
         let started = ProcessInfo.processInfo.systemUptime
         monitor = Task { [weak self] in
@@ -332,8 +337,30 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
             guard generation == id else { return }
             let message = error is CancellationError ? "听写已取消。" :
                 (error is HostPermissionError ? "权限已失效，听写已停止；请到宿主权限管理中处理。" : error.localizedDescription)
-            cancel(message: message)
+            failSession(error, message: message)
         }
+    }
+
+    /// Network/connection loss before a final is the only case that keeps a recoverable draft.
+    /// User cancellation, permission loss, and device errors keep their existing no-submit semantics.
+    private func failSession(_ error: Error, message: String) {
+        let text = transcript
+        let isNetworkFailure: Bool
+        if case PluginError.network = error {
+            isNetworkFailure = true
+        } else if let localized = error as? LocalizedError, let description = localized.errorDescription {
+            isNetworkFailure = description.contains("检查网络") || description.contains("连接中断") ||
+                description.contains("无法连接") || description.contains("连接失败")
+        } else {
+            isNetworkFailure = false
+        }
+        if isNetworkFailure, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, finalTextToWrite == nil {
+            recoverableDraft = text
+            notice = message + " 连接中断/网络失败，已保留未定稿草稿，可在面板复制。"
+        } else {
+            notice = finalTextToWrite == nil ? message : message + " 本次定稿仍可在面板复制。"
+        }
+        releaseResources()
     }
 
     private func refreshAudioDiagnostics(_ microphone: any DictationAudioSource) {
@@ -371,9 +398,14 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     func cancel(message: String = "听写已取消。") {
         // Lifecycle events and the cancel shortcut can also arrive while idle.
         dismissReceipt(); guard isBusy else { return }
-        notice = finalTextToWrite == nil ? message : message + " 本次定稿仍可在面板复制。"
-        releaseResources()
+        failSession(CancellationError(), message: message)
     }
+    /// Explicitly discard the retained draft, including the previous round's draft on a new gesture.
+    func clearRecoverableDraft() {
+        guard !isBusy else { return }
+        recoverableDraft = ""
+    }
+
     func clearResult() {
         guard !isBusy else { return }
         transcript = ""; lastResult = ""; finalResultID = nil; notice = ""
