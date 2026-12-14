@@ -48,6 +48,7 @@ private struct MusicWorkspace: View {
                         case .favorites:
                             if library.favorites.isEmpty {
                                 ContentUnavailableView("还没有收藏", systemImage: "star")
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                             } else {
                                 trackList(library.favorites)
                             }
@@ -89,8 +90,12 @@ private struct MusicWorkspace: View {
                     Button("播放全部", systemImage: "play.fill") { model.playback.play(playlist.tracks, startingAt: first.id) }
                 }
             }
-            if playlist.tracks.isEmpty { ContentUnavailableView("歌单里没有歌曲", systemImage: "music.note.list") }
-            else { trackList(playlist.tracks) }
+            if playlist.tracks.isEmpty {
+                ContentUnavailableView("歌单里没有歌曲", systemImage: "music.note.list")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                trackList(playlist.tracks)
+            }
         } else {
             HStack(spacing: 10) {
                 TextField("搜索歌曲、艺人或歌单", text: $model.query)
@@ -109,6 +114,7 @@ private struct MusicWorkspace: View {
                 .frame(width: 118)
             }
             searchResults
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -125,7 +131,7 @@ private struct MusicWorkspace: View {
         case .idle:
             ContentUnavailableView("搜索音乐", systemImage: "magnifyingglass", description: Text("输入关键词，按回车搜索。"))
         case .searching:
-            ProgressView("正在搜索曲库…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView("正在搜索曲库…")
         case .results(let matches):
             if searchKind == .songs, !matches.songs.isEmpty {
                 trackList(matches.songs)
@@ -157,6 +163,7 @@ private struct MusicWorkspace: View {
         VStack(alignment: .leading, spacing: 10) {
             if library.history.isEmpty {
                 ContentUnavailableView("还没有播放历史", systemImage: "clock.arrow.circlepath")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Button("清空历史", systemImage: "trash") { confirmingClear = true }
                 trackList(library.history)
@@ -185,8 +192,10 @@ private struct MusicWorkspace: View {
                 } actions: {
                     Button("重新读取", action: library.reload)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if library.sources.isEmpty {
                 ContentUnavailableView("还没有音源", systemImage: "waveform", description: Text("添加洛雪 JS 音源用于播放，添加曲库用于搜索。"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(library.sources) { source in
                     HStack {
