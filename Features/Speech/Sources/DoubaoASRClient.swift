@@ -3,6 +3,7 @@ import UntitledCore
 
 @MainActor protocol DictationSpeechSession: AnyObject {
     var onTranscript: ((String) -> Void)? { get set }
+    var onRecognitionProgress: (() -> Void)? { get set }
     var onFailure: ((Error) -> Void)? { get set }
     func start() async throws
     func send(_ pcm: Data) async throws
@@ -33,6 +34,7 @@ struct DoubaoASREnding {
 /// One bounded session. No retries: reconnecting must never silently resend a recording.
 @MainActor final class DoubaoASRClient: DictationSpeechSession {
     var onTranscript: ((String) -> Void)?
+    var onRecognitionProgress: (() -> Void)?
     var onFailure: ((Error) -> Void)?
     private var session: URLSession?
     private var socket: URLSessionWebSocketTask?
@@ -215,18 +217,34 @@ struct DoubaoASREnding {
                 recentIDs.append(message.messageID)
                 if recentIDs.count > 64 { recentIDs.removeFirst() }
             }
+            let previous = ending == nil ? nil : transcript
             try transcript.consume(message.payload)
+            if let previous, previous.confirmed != transcript.confirmed || previous.pending != transcript.pending
+                || previous.finalCount != transcript.finalCount || previous.hasWholeSessionFinal != transcript.hasWholeSessionFinal {
+                noteEndingProgress()
+            }
             onTranscript?(transcript.text)
         }
         if ending != nil {
-            if message.event == "ASREnded", ending?.endASR() == true { sendEnding("FinishSession") }
-            if message.event == "SessionFinished", ending?.asrEnded == true { ending?.sessionFinished = true }
+            if message.event == "ASREnded", ending?.endASR() == true {
+                noteEndingProgress()
+                sendEnding("FinishSession")
+            }
+            if message.event == "SessionFinished", ending?.asrEnded == true, ending?.sessionFinished == false {
+                ending?.sessionFinished = true
+                noteEndingProgress()
+            }
             resolveEnding()
         }
         if let waiter, waiter.event == message.event {
             self.waiter = nil
             waiter.continuation.resume(returning: message)
         }
+    }
+
+    private func noteEndingProgress() {
+        operationStarted = ProcessInfo.processInfo.systemUptime
+        onRecognitionProgress?()
     }
 
     private func fail(_ error: Error) {
@@ -246,6 +264,6 @@ struct DoubaoASREnding {
         endSend?.cancel(); endSend = nil; ending = nil
         let completion = endWaiter; endWaiter = nil; completion?.resume(throwing: error)
         operationStarted = nil; recentIDs.removeAll(); taskID = ""; transcript = DoubaoTranscript()
-        onTranscript = nil; onFailure = nil
+        onTranscript = nil; onRecognitionProgress = nil; onFailure = nil
     }
 }

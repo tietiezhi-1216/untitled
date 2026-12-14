@@ -131,6 +131,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private var finalTextToWrite: String?
     private var finalDeliveryWaiter: CheckedContinuation<Void, Never>?
     private var finishTimer: Task<Void, Never>?
+    private var recognitionDeadline: ContinuousClock.Instant?
     private let recognitionBudget: Duration, deliveryBudget: Duration
     isolated deinit {
         wechatStandby.onStatusChange = nil
@@ -262,7 +263,12 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
             guard let self, self.generation == id, self.finalTextToWrite == nil else { return }
             // Partials (also during EndASR) are display-only. Replace the prior hypothesis;
             // never enqueue a target write from a callback, a UI redraw or a microphone tick.
+            if text != self.transcript { self.noteRecognitionProgress() }
             self.display(text); self.recognitionUpdates += 1
+        }
+        session.onRecognitionProgress = { [weak self] in
+            guard let self, self.generation == id else { return }
+            self.noteRecognitionProgress()
         }
         session.onFailure = { [weak self] error in
             guard let self, self.generation == id, self.finalTextToWrite == nil else { return }
@@ -298,6 +304,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
             try await session.start()
             try Task.checkCancellation()
             guard generation == id, phase == .connecting || phase == .finishing, isAllowed() else { throw CancellationError() }
+            noteRecognitionProgress()
             let startup = try microphone.read()
             refreshAudioDiagnostics(microphone)
             microphone.setStreaming()
@@ -328,7 +335,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
                 finalTextToWrite = final
                 disarmEscape()
                 display(final)
-                finishTimer?.cancel(); finishTimer = nil
+                finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil
                 try await completeFinal(final, id: id)
                 return
             }
@@ -371,6 +378,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         for offset in stride(from: 0, to: pcm.count, by: 3200) {
             try Task.checkCancellation()
             try await session.send(pcm.subdata(in: offset..<min(offset + 3200, pcm.count)))
+            try Task.checkCancellation()
+            noteRecognitionProgress()
         }
     }
     func refreshEscapeShortcut() {
@@ -393,7 +402,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         if allowCompatibilityPaste, preferences.compatibilityPaste, hasInsertionAccess() {
             pasteTarget = makePasteTarget()
         }
-        if let id = generation { armFinishTimer(id: id, delivery: false) }
+        if let id = generation { watchRecognition(id: id) }
     }
     func cancel(message: String = "听写已取消。") {
         // Lifecycle events and the cancel shortcut can also arrive while idle.
@@ -478,7 +487,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private func deliverFinal(_ text: String, to target: any DictationFinalInserting, id: UUID) async {
         await withCheckedContinuation { continuation in
             finalDeliveryWaiter = continuation
-            armFinishTimer(id: id, delivery: true)
+            armDeliveryTimeout(id: id)
             textWriter = Task { [weak self, target] in
                 guard let self, self.generation == id else { return }
                 defer { if self.generation == id { self.textWriter = nil; self.resolveDelivery() } }
@@ -501,21 +510,35 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         let waiter = finalDeliveryWaiter; finalDeliveryWaiter = nil; waiter?.resume()
     }
 
-    // Never await a stalled editor Task.value to leave finishing. Revoke the actual
-    // target first; a late worker cannot post to the editor or complete a new session.
-    private func armFinishTimer(id: UUID, delivery: Bool) {
-        finishTimer?.cancel()
-        let budget = delivery ? deliveryBudget : recognitionBudget
+    private func noteRecognitionProgress() {
+        guard phase == .finishing, finalTextToWrite == nil else { return }
+        recognitionDeadline = ContinuousClock.now + recognitionBudget
+    }
+
+    private func watchRecognition(id: UUID) {
+        noteRecognitionProgress()
         finishTimer = Task { [weak self] in
-            do { try await Task.sleep(for: budget) } catch { return }
-            guard let self, self.generation == id, self.phase == .finishing else { return }
-            if delivery, self.finalDeliveryWaiter != nil {
-                self.detachTarget(PluginError.invalid("输入框未及时确认，已停止自动写入。"))
-                self.textWriter?.cancel()
-                self.resolveDelivery()
-            } else if !delivery, self.finalTextToWrite == nil {
-                self.cancel(message: "等待语音定稿超时，已停止；未定稿的文字可在面板核对。")
+            while let deadline = self?.recognitionDeadline {
+                do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+                guard !Task.isCancelled, let self, self.generation == id,
+                      let latestDeadline = self.recognitionDeadline else { return }
+                if ContinuousClock.now >= latestDeadline {
+                    let message = "持续未收到语音定稿进展，等待超时。"
+                    self.failSession(PluginError.network(message), message: message)
+                    return
+                }
             }
+        }
+    }
+
+    // Revoke the editor target before leaving finishing so a late worker cannot post text.
+    private func armDeliveryTimeout(id: UUID) {
+        finishTimer = Task { [weak self, deliveryBudget] in
+            do { try await Task.sleep(for: deliveryBudget) } catch { return }
+            guard let self, self.generation == id, self.finalDeliveryWaiter != nil else { return }
+            self.detachTarget(PluginError.invalid("输入框未及时确认，已停止自动写入。"))
+            self.textWriter?.cancel()
+            self.resolveDelivery()
         }
     }
     private func detachTarget(_ error: Error) {
@@ -528,7 +551,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     }
     private func releaseResources() {
         generation = nil; gesture = nil; pasteTarget = nil; disarmEscape(); stopMeter()
-        finishTimer?.cancel(); finishTimer = nil; resolveDelivery()
+        finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil; resolveDelivery()
         if let microphone { microphone.stop(); refreshAudioDiagnostics(microphone) }
         microphone = nil
         session?.cancel(); session = nil

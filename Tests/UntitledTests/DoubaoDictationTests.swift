@@ -634,12 +634,37 @@ import UntitledCore
         #expect(deps.target.writes.last == "一个标题" && deps.target.finalCalls == 1)
     }
 
+    @Test @MainActor func finalizationSurvivesSlowResponsesWhileProgressContinues() async throws {
+        let deps = Dependencies(); deps.recognitionBudget = .milliseconds(500)
+        let controller = deps.allowedController()
+        try controller.toggle(); try await wait { controller.phase == .listening }
+        let session = deps.sessions[0]
+        session.finishUpdates = ["开始定稿", "收到新一段", "还在修订", "最后一段"]
+        session.finishUpdateInterval = .milliseconds(225)
+        session.finishDelay = .milliseconds(375)
+        controller.stopRecording()
+        try await wait { controller.bubblePreview == "最后一段" }
+        #expect(controller.phase == .finishing && deps.target.writes.isEmpty)
+        try await Task.sleep(for: .milliseconds(275))
+        session.onRecognitionProgress?()
+        try await wait { controller.phase == .idle && controller.history.entries.count == 1 }
+        #expect(deps.target.writes == [session.finalText] && deps.target.finalCalls == 1)
+        #expect(controller.recoverableDraft.isEmpty)
+    }
+
     @Test @MainActor func recognitionDeadlineNeverPromotesAnUnpunctuatedDraft() async throws {
         let deps = Dependencies(); deps.recognitionBudget = .milliseconds(100)
         let controller = deps.allowedController()
         try controller.toggle(); try await wait { controller.phase == .listening }
-        let session = deps.sessions[0]; session.onTranscript?("尚未定稿"); session.finishDelay = .seconds(5)
-        controller.stopRecording(); try await wait { controller.phase == .idle }
+        let session = deps.sessions[0]
+        session.onTranscript?("尚未定稿")
+        session.finishUpdates = Array(repeating: "尚未定稿", count: 8)
+        session.finishUpdateInterval = .milliseconds(60)
+        session.finishDelay = .seconds(5)
+        controller.stopRecording()
+        try await wait { controller.phase == .idle }
+        #expect(controller.recognitionUpdates < 1 + session.finishUpdates.count)
+        #expect(controller.recoverableDraft == "尚未定稿")
         #expect(controller.resultText == "尚未定稿" && controller.history.entries.isEmpty && deps.target.finalCalls == 0)
         #expect(controller.notice.contains("超时") && session.cancelled > 0 && deps.microphones[0].stopped > 0 && deps.copies.isEmpty && deps.targetCaptures == 0)
     }
@@ -1433,11 +1458,13 @@ import UntitledCore
     }
     @MainActor private final class Session: DictationSpeechSession {
         var onTranscript: ((String) -> Void)?
+        var onRecognitionProgress: (() -> Void)?
         var onFailure: ((Error) -> Void)?
         var started = 0, cancelled = 0, finished = 0, sentBytes = 0
         var suspendStart = false
         var finalText = "下午 3 点。"
         var finishUpdates: [String] = []
+        var finishUpdateInterval: Duration = .milliseconds(20)
         var finishDelay: Duration = .zero
         var startDelay: Duration = .zero, sendDelay: Duration = .zero
         func start() async throws {
@@ -1451,12 +1478,12 @@ import UntitledCore
         }
         func finish() async throws -> String {
             finished += 1
-            for text in finishUpdates { onTranscript?(text); try await Task.sleep(for: .milliseconds(20)) }
+            for text in finishUpdates { onTranscript?(text); try await Task.sleep(for: finishUpdateInterval) }
             if finishDelay > .zero { try await Task.sleep(for: finishDelay) }
             if !finalText.isEmpty { onTranscript?(finalText) }
             return finalText
         }
-        func cancel() { cancelled += 1; onTranscript = nil; onFailure = nil }
+        func cancel() { cancelled += 1; onTranscript = nil; onRecognitionProgress = nil; onFailure = nil }
     }
     @MainActor private final class Microphone: DictationAudioSource {
         var started = 0, stopped = 0

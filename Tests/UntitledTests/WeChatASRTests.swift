@@ -161,6 +161,9 @@ struct WeChatASRTests {
             asrProgress: 2, basicPolishProgress: 2, aggressivePolishProgress: 2
         )
         #expect(try state.accept(draft1, voiceID: voiceID))
+        let draftRevision = state.recognitionRevision
+        #expect(try !state.accept(draft1, voiceID: voiceID))
+        #expect(state.recognitionRevision == draftRevision)
         #expect(state.currentText == "周四开会")
         #expect(state.packetLimit == 3200)
         #expect(state.packetIntervalMs == 80)
@@ -352,6 +355,18 @@ struct WeChatASRTests {
         #expect(afterTeardown.transportsInvalidated == 1)
         #expect(await !pool.hasValidCredentials())
         #expect(await !pool.hasActiveTransport())
+    }
+
+    @Test @MainActor func finalizationWaitsPastItsFirstDeadlineWhileWeChatKeepsRevising() async throws {
+        let server = FakeWeChatServer(finalAfterPolls: 9)
+        let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+        let client = WeChatASRClient(pool: pool, finalizationIdleTimeout: .milliseconds(650))
+        defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+        try await client.start()
+        try await client.send(syntheticTonePCM(milliseconds: 120))
+        let final = try await client.finish()
+        #expect(final == "周四开会。\n\n请带上报价单。")
+        try await waitUntil { await server.snapshot().wsCloses == 1 }
     }
 
     @Test @MainActor func optionCFastWakePreWarmsProvidesZeroRTTConnectAndRearmsAfterUtterance() async throws {
@@ -704,6 +719,9 @@ struct WeChatASRTests {
         }
 
         private var stats = Snapshot()
+        private let finalAfterPolls: Int
+        private var lastEndSequence: UInt64 = 0
+        private var endPolls = 0
         private var nextUin: UInt64 = 8848070726464600
         private var scene1AESByDevice: [String: String] = [:]
         private var scene2AESByUin: [UInt64: String] = [:]
@@ -715,6 +733,10 @@ struct WeChatASRTests {
         private var latestSocket: FakeWeChatSocket?
 
         private var invalidatedTransportIDs: Set<UUID> = []
+
+        init(finalAfterPolls: Int = 0) {
+            self.finalAfterPolls = finalAfterPolls
+        }
 
         nonisolated func makeTransport() -> any WeChatASRTransport {
             let id = UUID()
@@ -808,12 +830,23 @@ struct WeChatASRTests {
                 let seq = innerFields.last(where: { $0.number == 7 })?.varint ?? 1
                 let isEnd = (innerFields.last(where: { $0.number == 6 })?.varint ?? 0) > 0
 
+                if isEnd, seq > 0 {
+                    lastEndSequence = seq
+                    endPolls = 0
+                } else if isEnd {
+                    endPolls += 1
+                }
+                let isFinal = isEnd && endPolls >= finalAfterPolls
+                let text = isFinal ? "周四开会请带上报价单" : (isEnd ? "周四开会，正在修订第 \(endPolls) 段" : "周四开会")
+                let acknowledged = isEnd ? lastEndSequence : seq
+                let responseSequence = isEnd ? acknowledged + UInt64(endPolls) + 10 : seq
+
                 var respPB = Data()
                 respPB.append(WeChatProtobuf.encodeField(2, string: voiceID))
-                respPB.append(WeChatProtobuf.encodeField(3, varint: isEnd ? seq + 10 : seq))
-                respPB.append(WeChatProtobuf.encodeField(4, string: isEnd ? "周四开会请带上报价单" : "周四开会"))
-                respPB.append(WeChatProtobuf.encodeField(14, varint: seq))
-                if isEnd {
+                respPB.append(WeChatProtobuf.encodeField(3, varint: responseSequence))
+                respPB.append(WeChatProtobuf.encodeField(4, string: text))
+                respPB.append(WeChatProtobuf.encodeField(14, varint: acknowledged))
+                if isFinal {
                     respPB.append(WeChatProtobuf.encodeField(5, varint: 1))
                     respPB.append(WeChatProtobuf.encodeField(13, string: "周四开会，请带上报价单。"))
                     respPB.append(WeChatProtobuf.encodeField(15, string: "周四开会。\n\n请带上报价单。"))

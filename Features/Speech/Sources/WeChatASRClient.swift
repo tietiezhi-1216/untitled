@@ -5,6 +5,8 @@ import UntitledCore
 /// completely off the main actor so HUD animations stay responsive.
 private actor WeChatASRWorker {
     private let pool: WeChatASRStandbyPool
+    private let finalizationIdleTimeout: Duration
+    private var finalizationDeadline = ContinuousClock.now
 
     private var transport: (any WeChatASRTransport)?
     private var channel: WeChatNotifyChannel?
@@ -36,18 +38,22 @@ private actor WeChatASRWorker {
     private var stateWaiter: CheckedContinuation<Void, Never>?
 
     private var onTranscript: (@Sendable (String) -> Void)?
+    private var onRecognitionProgress: (@Sendable () -> Void)?
     private var onFailure: (@Sendable (Error) -> Void)?
 
-    init(pool: WeChatASRStandbyPool) {
+    init(pool: WeChatASRStandbyPool, finalizationIdleTimeout: Duration) {
         self.pool = pool
+        self.finalizationIdleTimeout = finalizationIdleTimeout
     }
 
     func start(
         onTranscript: @escaping @Sendable (String) -> Void,
+        onRecognitionProgress: @escaping @Sendable () -> Void,
         onFailure: @escaping @Sendable (Error) -> Void
     ) async throws {
         guard !checkedOut, !closed else { throw CancellationError() }
         self.onTranscript = onTranscript
+        self.onRecognitionProgress = onRecognitionProgress
         self.onFailure = onFailure
 
         do {
@@ -218,7 +224,7 @@ private actor WeChatASRWorker {
             }
 
             let clock = ContinuousClock()
-            let deadline = clock.now + .seconds(WeChatASRProtocol.finalTimeoutSeconds)
+            finalizationDeadline = clock.now + finalizationIdleTimeout
             var nextPoll = clock.now + .milliseconds(state.packetIntervalMs)
 
             while !closed && !Task.isCancelled {
@@ -230,15 +236,17 @@ private actor WeChatASRWorker {
                     return final
                 }
                 let now = clock.now
-                if now >= deadline {
-                    throw PluginError.network("微信未确认定稿。已收到的草稿保留在面板中。")
+                if now >= finalizationDeadline {
+                    throw PluginError.network("微信定稿持续无进展，等待超时。")
                 }
                 if now >= nextPoll {
-                    try await sendEndPoll()
+                    // A poll can time out while the independent push channel keeps receiving results.
+                    do { try await sendEndPoll() }
+                    catch let error as URLError where error.code == .timedOut { }
                     nextPoll = clock.now + .milliseconds(state.packetIntervalMs)
                     continue
                 }
-                try await waitForStateChange(until: min(nextPoll, deadline))
+                try await waitForStateChange(until: min(nextPoll, finalizationDeadline))
             }
             throw failureReason ?? CancellationError()
         } catch {
@@ -358,6 +366,7 @@ private actor WeChatASRWorker {
             state.markEndSent(sequence: packetSeq)
         }
         try await postAudioPacket(chunk: payload, sequence: packetSeq, isEnd: isEnd)
+        noteFinalizationProgress()
     }
 
     private func sendEndPoll() async throws {
@@ -527,13 +536,21 @@ private actor WeChatASRWorker {
     }
 
     private func accept(_ response: WeChatRecognizeResponse) throws {
+        let priorRevision = state.recognitionRevision
         let changed = try state.accept(response, voiceID: voiceID)
+        if state.recognitionRevision != priorRevision {
+            noteFinalizationProgress()
+            wakeWaiter()
+        }
         if changed, !state.currentText.isEmpty {
             onTranscript?(state.currentText)
         }
-        if state.isTerminal || changed {
-            wakeWaiter()
-        }
+    }
+
+    private func noteFinalizationProgress() {
+        guard finishing else { return }
+        finalizationDeadline = ContinuousClock.now + finalizationIdleTimeout
+        onRecognitionProgress?()
     }
 
     private func waitForStateChange(until deadline: ContinuousClock.Instant) async throws {
@@ -609,6 +626,7 @@ private actor WeChatASRWorker {
         credentials = nil
         transport = nil
         onTranscript = nil
+        onRecognitionProgress = nil
         onFailure = nil
         wakeUploader()
         wakeWaiter()
@@ -641,6 +659,7 @@ private actor WeChatASRWorker {
 /// Main-actor facade for WeChat dictation; all encoding, crypto, and network work runs in `WeChatASRWorker`.
 @MainActor final class WeChatASRClient: DictationSpeechSession {
     var onTranscript: ((String) -> Void)?
+    var onRecognitionProgress: (() -> Void)?
     var onFailure: ((Error) -> Void)?
 
     private let worker: WeChatASRWorker
@@ -648,8 +667,8 @@ private actor WeChatASRWorker {
     private var closed = false
     private var failureReason: Error?
 
-    init(pool: WeChatASRStandbyPool = .shared) {
-        self.worker = WeChatASRWorker(pool: pool)
+    init(pool: WeChatASRStandbyPool = .shared, finalizationIdleTimeout: Duration = .seconds(18)) {
+        self.worker = WeChatASRWorker(pool: pool, finalizationIdleTimeout: finalizationIdleTimeout)
     }
 
     isolated deinit {
@@ -665,6 +684,11 @@ private actor WeChatASRWorker {
                     Task { @MainActor [weak self] in
                         guard let self, !self.closed else { return }
                         self.onTranscript?(text)
+                    }
+                },
+                onRecognitionProgress: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.onRecognitionProgress?()
                     }
                 },
                 onFailure: { [weak self] error in
@@ -724,6 +748,7 @@ private actor WeChatASRWorker {
     private func cleanupCallbacksAndState() {
         closed = true
         onTranscript = nil
+        onRecognitionProgress = nil
         onFailure = nil
     }
 }
