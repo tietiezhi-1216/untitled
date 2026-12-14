@@ -1,6 +1,8 @@
 import Foundation
+import SwiftUI
 import UntitledCore
 import UntitledFeatureCapture
+import UntitledFeatureMusic
 import UntitledFeatureProxy
 import UntitledFeatureSharing
 import UntitledFeatureSpeech
@@ -12,6 +14,7 @@ package final class AppModules {
     package let sharing: PeripheralSharingFeature
     package let wirelessMic: WirelessMicrophoneFeature
     package let proxy: SingBoxFeature
+    package let music = MusicFeature()
 
     package init(
         capture: CaptureFeature? = nil,
@@ -28,7 +31,20 @@ package final class AppModules {
     }
 
     package var all: [any FeatureModule] {
-        [capture, speech, sharing, wirelessMic, proxy]
+        [capture, speech, sharing, wirelessMic, proxy, music]
+    }
+
+    @ViewBuilder
+    func workspace(for feature: FeatureID) -> some View {
+        switch feature {
+        case .screenshot: CaptureFeatureView(feature: capture)
+        case .speech: SpeechFeatureView(feature: speech)
+        case .peripheralSharing: PeripheralSharingFeatureView(feature: sharing)
+        case .wirelessMic: WirelessMicrophoneFeatureView(feature: wirelessMic)
+        case .proxy: SingBoxFeatureView(feature: proxy)
+        case .music: MusicFeatureView(feature: music)
+        case .shortcuts: ShortcutsWorkspaceView()
+        }
     }
 
     package static func isolatedDirectoryForLaunch() -> URL? {

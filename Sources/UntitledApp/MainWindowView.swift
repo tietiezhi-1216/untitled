@@ -1,10 +1,6 @@
 import AppKit
 import SwiftUI
 import UntitledCore
-import UntitledFeatureCapture
-import UntitledFeatureProxy
-import UntitledFeatureSharing
-import UntitledFeatureSpeech
 
 enum WorkspaceDestination: Hashable {
     case feature(FeatureID)
@@ -284,18 +280,8 @@ struct MainWindowView: View {
     @ViewBuilder
     private var workspaceContent: some View {
         switch displayedSelection {
-        case .feature(.screenshot):
-            CaptureFeatureView(feature: modules.capture)
-        case .feature(.speech):
-            SpeechFeatureView(feature: modules.speech)
-        case .feature(.peripheralSharing):
-            PeripheralSharingFeatureView(feature: modules.sharing)
-        case .feature(.wirelessMic):
-            WirelessMicrophoneFeatureView(feature: modules.wirelessMic)
-        case .feature(.proxy):
-            SingBoxFeatureView(feature: modules.proxy)
-        case .feature(.shortcuts):
-            ShortcutsWorkspaceView()
+        case .feature(let feature):
+            modules.workspace(for: feature)
         case .permissions:
             PermissionsWorkspaceView(permissions: store.permissions)
         case .settings:

@@ -8,6 +8,7 @@ let featureModules: [Target.Dependency] = [
     "UntitledFeatureSharing",
     "UntitledFeatureSpeech",
     "UntitledFeatureProxy",
+    "UntitledFeatureMusic",
 ]
 
 let package = Package(
@@ -29,6 +30,7 @@ let package = Package(
                 "Screenshot",
                 "Speech",
                 "Proxy",
+                "Music",
                 "PeripheralSharing/README.md",
                 "PeripheralSharing/Tools",
                 "WirelessMicrophone/README.md",
@@ -38,6 +40,7 @@ let package = Package(
         ),
         .target(name: "UntitledFeatureSpeech", dependencies: ["UntitledCore"], path: "Features/Speech/Sources"),
         .target(name: "UntitledFeatureProxy", dependencies: ["UntitledCore"], path: "Features/Proxy/Sources"),
+        .target(name: "UntitledFeatureMusic", dependencies: ["UntitledCore"], path: "Features/Music/Sources"),
         .target(name: "UntitledComposition", dependencies: ["UntitledCore"] + featureModules, path: "Sources/UntitledApp"),
         .executableTarget(name: "Untitled", dependencies: ["UntitledComposition"], path: "Sources/UntitledEntry"),
 

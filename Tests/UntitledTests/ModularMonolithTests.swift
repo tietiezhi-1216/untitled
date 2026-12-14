@@ -33,7 +33,7 @@ struct ModularMonolithTests {
     }
 
     @Test func cleanV020VersionAndDefaultFeatureState() throws {
-        #expect(HostInfo.version == "0.20.14")
+        #expect(HostInfo.version == "0.21.0")
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -54,6 +54,7 @@ struct ModularMonolithTests {
         #expect(!store.isEnabled(.proxy))
         #expect(!store.isEnabled(.peripheralSharing))
         #expect(!store.isEnabled(.wirelessMic))
+        #expect(!store.isEnabled(.music))
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("state.json").path))
     }
 

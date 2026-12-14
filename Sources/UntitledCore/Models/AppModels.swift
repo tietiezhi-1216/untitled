@@ -2,7 +2,7 @@ import Foundation
 
 package enum HostInfo {
     package static let name = "Untitled"
-    package static let version = "0.20.14"
+    package static let version = "0.21.0"
     package static let bundleIdentifier = "com.untitled.app"
     package static let repository = URL(string: "https://github.com/tietiezhi-1216/untitled")!
 }
@@ -52,6 +52,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
     case peripheralSharing = "com.untitled.peripheral-sharing"
     case wirelessMic = "com.untitled.wireless-microphone"
     case proxy = "com.untitled.sing-box"
+    case music = "com.untitled.music"
     case shortcuts = "com.untitled.global-shortcuts"
 
     package var id: String { rawValue }
@@ -63,6 +64,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         case .peripheralSharing: "外设共享"
         case .wirelessMic: "无线麦"
         case .proxy: "网络代理"
+        case .music: "音乐"
         case .shortcuts: "快捷指令"
         }
     }
@@ -74,6 +76,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         case .peripheralSharing: "共享"
         case .wirelessMic: "无线麦"
         case .proxy: "代理"
+        case .music: "音乐"
         case .shortcuts: "快捷键"
         }
     }
@@ -85,6 +88,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         case .peripheralSharing: "多台 Mac 间低延迟共享键鼠、剪贴板与音频"
         case .wirelessMic: "小米蓝牙遥控器语音采集与虚拟麦克风"
         case .proxy: "sing-box 代理内核、节点延迟与局域网共享"
+        case .music: "搜索和播放 Audius 音乐，收藏到本机歌单"
         case .shortcuts: "全局热键快速启动应用、网址与系统快捷指令"
         }
     }
@@ -96,6 +100,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         case .peripheralSharing: "display.2"
         case .wirelessMic: "mic.badge.plus"
         case .proxy: "network"
+        case .music: "music.note"
         case .shortcuts: "command"
         }
     }
@@ -103,7 +108,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
     package var defaultEnabled: Bool {
         switch self {
         case .screenshot, .speech, .shortcuts: true
-        case .peripheralSharing, .wirelessMic, .proxy: false
+        case .peripheralSharing, .wirelessMic, .proxy, .music: false
         }
     }
 
@@ -114,6 +119,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         case .peripheralSharing: [.accessibility, .microphone]
         case .wirelessMic: [.bluetooth, .inputMonitoring, .accessibility, .microphone]
         case .proxy: [.systemProxy]
+        case .music: []
         case .shortcuts: [.accessibility]
         }
     }
@@ -122,6 +128,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         switch self {
         case .speech: ShortcutInputKind.all
         case .screenshot, .peripheralSharing, .wirelessMic, .proxy, .shortcuts: ShortcutInputKind.all
+        case .music: []
         }
     }
 }
