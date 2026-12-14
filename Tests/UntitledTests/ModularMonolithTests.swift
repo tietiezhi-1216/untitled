@@ -33,7 +33,7 @@ struct ModularMonolithTests {
     }
 
     @Test func cleanV020VersionAndDefaultFeatureState() throws {
-        #expect(HostInfo.version == "0.21.0")
+        #expect(HostInfo.version == "0.22.0")
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 

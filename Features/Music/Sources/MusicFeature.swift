@@ -4,49 +4,103 @@ import UntitledCore
 
 @MainActor @Observable
 final class MusicModel {
+    struct Matches: Equatable, Sendable {
+        var songs: [MusicTrack] = []
+        var playlists: [MusicPlaylist] = []
+    }
+
     enum SearchState: Equatable {
-        case idle
-        case searching
-        case results([MusicTrack])
-        case failed(String)
+        case idle, searching, results(Matches), failed(String)
     }
 
     var query = ""
+    var message: String?
     private(set) var searchState: SearchState = .idle
+    private(set) var importing = false
     let library: MusicLibrary
-    let playback = MusicPlayback()
+    @ObservationIgnored private(set) lazy var playback = MusicPlayback(resolve: { [library] track in
+        try await Self.resolve(track, in: library)
+    }, didStart: { [weak self] track in
+        guard let self else { return }
+        do { try library.remember(track) }
+        catch { message = error.localizedDescription }
+    })
 
-    @ObservationIgnored private let searchTracks: @Sendable (String) async throws -> [MusicTrack]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var importTask: Task<Void, Never>?
     @ObservationIgnored private var active = true
 
-    init(libraryFile: URL, searchTracks: @escaping @Sendable (String) async throws -> [MusicTrack] = AudiusMusicSource.search) {
-        library = MusicLibrary(file: libraryFile)
-        self.searchTracks = searchTracks
+    init(directory: URL) {
+        library = MusicLibrary(directory: directory)
     }
+
+    var hasCatalog: Bool { library.sources.contains { $0.kind == .catalog } }
 
     func search() {
         guard active else { return }
         cancelSearch()
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        guard text.count <= AudiusMusicSource.queryLimit, text.utf8.count <= 400 else {
-            searchState = .failed("请输入不超过 \(AudiusMusicSource.queryLimit) 个字符的关键词。")
+        guard let text = MusicCatalog.trimmed(query), hasCatalog else { return }
+        guard text.count <= 100, text.utf8.count <= 400 else {
+            searchState = .failed("请输入不超过 100 个字符的关键词。")
             return
         }
+        let files = library.sources.filter { $0.kind == .catalog }.map { ($0.id, library.file(for: $0)) }
         searchState = .searching
-        searchTask = Task { [weak self, searchTracks] in
+        searchTask = Task { [weak self] in
             do {
-                let tracks = try await searchTracks(text)
-                guard !Task.isCancelled else { return }
-                self?.searchState = .results(tracks)
+                let matches = try await Self.find(text, in: files)
+                try Task.checkCancellation()
+                self?.searchState = .results(matches)
             } catch {
                 guard !Task.isCancelled else { return }
-                let message = (error as? PluginError)?.localizedDescription
-                    ?? "无法搜索 Audius，请检查网络后重试。"
-                self?.searchState = .failed(message)
+                self?.searchState = .failed("无法读取曲库，请检查音源列表中的曲库。")
             }
             self?.searchTask = nil
+        }
+    }
+
+    func add(_ kind: MusicSourceEntry.Kind, url: URL, name: String) {
+        guard active, !importing else { return }
+        importing = true
+        message = nil
+        let label = MusicCatalog.trimmed(name) ?? MusicCatalog.trimmed(url.deletingPathExtension().lastPathComponent) ?? kind.title
+        importTask = Task { [weak self] in
+            guard let self else { return }
+            defer { importing = false; importTask = nil }
+            do {
+                let data = try await MusicInput.importData(url, limit: kind.byteLimit)
+                var source = MusicSourceEntry(id: UUID(), name: String(label.prefix(120)), kind: kind)
+                switch kind {
+                case .script:
+                    source.platforms = try await LXMusicSource.inspect(data).platforms
+                case .catalog:
+                    _ = try MusicCatalog.decode(data, catalogID: source.id)
+                }
+                try Task.checkCancellation()
+                try library.add(source, data: data)
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
+        }
+    }
+
+    func cancelImport() { importTask?.cancel() }
+
+    func perform(_ change: () throws -> Void) {
+        guard active else { return }
+        do {
+            try change()
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func remove(_ source: MusicSourceEntry) {
+        perform {
+            playback.stop()
+            cancelSearch()
+            try library.delete(source)
         }
     }
 
@@ -58,8 +112,46 @@ final class MusicModel {
 
     func deactivate() {
         active = false
+        importTask?.cancel()
         cancelSearch()
         playback.deactivate()
+    }
+
+    private nonisolated static func find(_ text: String, in files: [(UUID, URL)]) async throws -> Matches {
+        var results = Matches()
+        for (id, file) in files {
+            try Task.checkCancellation()
+            guard let data = try MusicInput.readFile(file, limit: MusicCatalog.maxBytes) else { continue }
+            let catalog = try MusicCatalog.decode(data, catalogID: id)
+            let songs = (catalog.songs + catalog.playlists.flatMap(\.tracks)).filter {
+                $0.title.localizedStandardContains(text) || $0.artist.localizedStandardContains(text)
+            }
+            results.songs = Array(MusicCatalog.uniqueTracks(results.songs + songs).prefix(100))
+            results.playlists.append(contentsOf: catalog.playlists.filter { $0.name.localizedStandardContains(text) }
+                .prefix(max(0, 50 - results.playlists.count)))
+        }
+        return results
+    }
+
+    private static func resolve(_ track: MusicTrack, in library: MusicLibrary) async throws -> URL {
+        if let url = track.url, MusicCatalog.isHTTPS(url),
+           library.sources.contains(where: { $0.id == track.catalogID && $0.kind == .catalog }) {
+            return url
+        }
+        guard let platform = track.platform, let info = track.musicInfo else {
+            throw PluginError.invalid("请添加这首歌所在的曲库。")
+        }
+        var failure: Error = PluginError.invalid("请先添加支持此歌曲平台的洛雪音源。")
+        for source in library.sources {
+            try Task.checkCancellation()
+            guard let qualities = source.platforms[platform],
+                  let quality = qualities.contains("128k") ? "128k" : qualities.first,
+                  let script = try MusicInput.readFile(library.file(for: source), limit: source.kind.byteLimit) else { continue }
+            do { return try await LXMusicSource.resolve(script, platform: platform, musicInfo: info, quality: quality) }
+            catch { failure = error }
+        }
+        try Task.checkCancellation()
+        throw failure
     }
 }
 
@@ -73,8 +165,8 @@ final class MusicModel {
     func workspace(in host: AppStore) -> MusicModel? {
         guard host.isEnabled(featureID) else { return nil }
         if let model { return model }
-        let file = host.preferencesDirectory.appendingPathComponent("music-playlists.json")
-        let model = MusicModel(libraryFile: file)
+        let directory = host.preferencesDirectory.appendingPathComponent("Music", isDirectory: true)
+        let model = MusicModel(directory: directory)
         self.model = model
         return model
     }

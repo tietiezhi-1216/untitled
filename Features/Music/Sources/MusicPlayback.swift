@@ -13,15 +13,20 @@ final class MusicPlayback {
 
     private var queue: [MusicTrack] = []
     private var index: Int?
-    @ObservationIgnored private let streamURL: (MusicTrack) -> URL?
+    private(set) var failureMessage: String?
+    @ObservationIgnored private let resolve: @MainActor (MusicTrack) async throws -> URL
+    @ObservationIgnored private let didStart: (MusicTrack) -> Void
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var recordedStart = false
     @ObservationIgnored private var active = true
     @ObservationIgnored private var player: AVPlayer?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var observers: [AnyCancellable] = []
     @ObservationIgnored private var playbackID = UUID()
 
-    init(streamURL: @escaping (MusicTrack) -> URL? = AudiusMusicSource.streamURL) {
-        self.streamURL = streamURL
+    init(resolve: @escaping @MainActor (MusicTrack) async throws -> URL, didStart: @escaping (MusicTrack) -> Void = { _ in }) {
+        self.resolve = resolve
+        self.didStart = didStart
     }
 
     var isTryingToPlay: Bool { phase == .playing || phase == .buffering }
@@ -40,7 +45,12 @@ final class MusicPlayback {
     func toggle() {
         guard active, let index else { return }
         guard let player else {
-            startTrack(at: index)
+            if phase == .buffering {
+                releasePlayer()
+                phase = .paused
+            } else {
+                startTrack(at: index)
+            }
             return
         }
         if isTryingToPlay {
@@ -66,12 +76,17 @@ final class MusicPlayback {
 
     func deactivate() {
         active = false
+        stop()
+    }
+
+    func stop() {
         releasePlayer()
         index = nil
         queue = []
         track = nil
         elapsed = 0
         duration = 0
+        failureMessage = nil
         phase = .idle
     }
 
@@ -82,11 +97,24 @@ final class MusicPlayback {
         self.track = track
         elapsed = 0
         duration = Double(track.duration)
-        guard let url = streamURL(track) else {
-            phase = .failed
-            return
+        failureMessage = nil
+        phase = .buffering
+        recordedStart = false
+        let id = playbackID
+        loadTask = Task { [weak self, resolve] in
+            do {
+                let url = try await resolve(track)
+                guard let self, playbackID == id, !Task.isCancelled else { return }
+                loadTask = nil
+                startPlayer(url)
+            } catch {
+                guard let self, playbackID == id, !Task.isCancelled else { return }
+                failPlayback(error.localizedDescription)
+            }
         }
+    }
 
+    private func startPlayer(_ url: URL) {
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 15
         let player = AVPlayer(playerItem: item)
@@ -116,6 +144,10 @@ final class MusicPlayback {
             .sink { [weak self] status in
                 guard let self, playbackID == id, isTryingToPlay else { return }
                 phase = status == .playing ? .playing : .buffering
+                if status == .playing, let track, !recordedStart {
+                    recordedStart = true
+                    didStart(track)
+                }
             })
         observers.append(player.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
@@ -149,13 +181,16 @@ final class MusicPlayback {
             })
     }
 
-    private func failPlayback() {
+    private func failPlayback(_ message: String? = nil) {
         releasePlayer()
+        failureMessage = message
         phase = .failed
     }
 
     private func releasePlayer() {
         playbackID = UUID()
+        loadTask?.cancel()
+        loadTask = nil
         observers.removeAll()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil

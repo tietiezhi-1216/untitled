@@ -346,7 +346,9 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 ### GitHub 自动发布
 
-日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。流水线使用 GitHub 标准运行器。macOS CI 和宿主构建签名使用 `macos-26`，发布计划、插件打包和 Release 上传验证使用 `ubuntu-latest`。
+日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。流水线使用 GitHub 标准运行器。macOS CI 和宿主签名使用 `macos-26`，发布计划、插件打包和 Release 上传验证使用 `ubuntu-latest`。
+
+有宿主版本待发布时，只读 CI 完成测试、应用与 Xcode 构建后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
 
 宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
 
@@ -365,7 +367,7 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 签名 job 使用临时钥匙串。公证状态须为 `Accepted`，票据须装订到应用。打包后重新解压，验签并验证票据及 Gatekeeper 分发检查。任何一步失败都会停止宿主发包。草稿的 ZIP 和校验文件齐备后才公开，流水线再通过公开下载链接复核 SHA-256。软件更新按宿主版本号比较公开发行记录。
 
-初装时可以先演练发布计划和合并提交的 CI。真实发布受阻时，在修复配置后重跑失败 job；也可用相同的受保护提交重新触发。已有公开版保持对应的渠道。上传中断可续用同一草稿里的已上传 ZIP。遇到标签冲突或异常草稿时，先核对 GitHub 上的目标提交和上传记录。
+初装时可以先演练发布计划和合并提交的 CI。真实发布受阻时，在修复配置后重跑失败 job。CI 构建产物保留 7 天，过期后可重跑整个工作流，或用同一受保护提交重新触发。已有公开版保持对应的渠道。上传中断可续用同一草稿里的已上传 ZIP。遇到标签冲突或异常草稿时，先核对 GitHub 上的目标提交和上传记录。
 
 ```bash
 gh workflow run release.yml --ref main -f source_sha="$MERGE_SHA" -f dry_run=true

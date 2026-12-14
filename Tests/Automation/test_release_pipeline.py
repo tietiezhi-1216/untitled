@@ -4,7 +4,9 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import platform
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,7 @@ import zipfile
 
 scripts = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(scripts))
+import release_app_bundle
 import release_assets
 import release_plan
 spec = importlib.util.spec_from_file_location("deliver_agent_task", scripts / "deliver-agent-task.py")
@@ -337,6 +340,85 @@ class HostPackagingTests(unittest.TestCase):
                         self.assertIn(("/usr/bin/syspolicy_check", "distribution", tickets[1]), calls)
                         self.assertTrue((output / "Untitled-macOS-arm64-v1.2.3.zip").is_file())
                         self.assertTrue((output / "SHA256SUMS.txt").is_file())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Requires macOS code-signing and archive tools")
+class HostHandoffTests(GitFixture):
+    def test_verified_archive_preserves_nested_helper_entitlements(self):
+        self.write("Resources/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "com.untitled.app",
+            "CFBundleExecutable": "Untitled",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.2.3",
+            "CFBundleVersion": "10",
+            "LSMinimumSystemVersion": "14.0",
+        }))
+        self.write("Resources/Untitled-DeveloperID.entitlements", plistlib.dumps({
+            "com.apple.security.device.audio-input": True,
+        }))
+        source = self.commit()
+        app = self.directory / "Untitled.app"
+        binary = app / "Contents/MacOS/Untitled"
+        binary.parent.mkdir(parents=True)
+        shutil.copyfile(self.main / "Resources/Info.plist", app / "Contents/Info.plist")
+        program = self.directory / "fixture.c"
+        program.write_text("int main(void) { return 0; }\n")
+        architecture = platform.machine()
+        sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], text=True).strip()
+        subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", architecture,
+                        "-mmacosx-version-min=14.0", program, "-o", binary], check=True)
+
+        helper = app / "Contents/Helpers/UntitledLXMusicSource"
+        helper.parent.mkdir()
+        webp = helper.with_name("img2webp")
+        shutil.copy2(binary, helper)
+        shutil.copy2(binary, webp)
+        sandbox = {"com.apple.security.app-sandbox": True}
+        entitlements = self.directory / "Sandbox.entitlements"
+        entitlements.write_bytes(plistlib.dumps(sandbox))
+        release_app_bundle.run("/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                               "--entitlements", entitlements, "--identifier", "com.untitled.app.lx-music-source", helper)
+        release_app_bundle.run("/usr/bin/codesign", "--force", "--sign", "-", webp)
+        driver = app / release_app_bundle.DRIVER_PATH
+        driver_binary = driver / "Contents/MacOS/UntitledMicrophone"
+        driver_binary.parent.mkdir(parents=True)
+        (driver / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": "UntitledMicrophone",
+            "CFBundleIdentifier": "com.untitled.app.microphone",
+            "CFBundlePackageType": "BNDL",
+        }))
+        subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-bundle", "-arch", architecture,
+                        "-mmacosx-version-min=14.0", program, "-o", driver_binary], check=True)
+        for component in (driver, app):
+            release_app_bundle.run("/usr/bin/codesign", "--force", "--sign", "-", component)
+        archive = self.directory / "Untitled.app.zip"
+        release_app_bundle.run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        wrong_info = plistlib.loads((self.main / "Resources/Info.plist").read_bytes())
+        wrong_info["CFBundleVersion"] = "11"
+        self.write("Resources/Info.plist", plistlib.dumps(wrong_info))
+        wrong_source = self.commit()
+        output = self.directory / "prepared"
+        with contextlib.chdir(self.main):
+            with self.assertRaisesRegex(ValueError, "Archive SHA-256 does not match"):
+                release_app_bundle.prepare(archive, output, source, "main", "0" * 64, architecture, sdk)
+            self.assertFalse(output.exists())
+            wrong_arch = "x86_64" if architecture == "arm64" else "arm64"
+            with self.assertRaisesRegex(ValueError, "does not match the verified build architecture"):
+                release_app_bundle.prepare(archive, output, source, "main", checksum, wrong_arch, sdk)
+            self.assertFalse(output.exists())
+            with self.assertRaisesRegex(ValueError, "metadata does not match the release source"):
+                release_app_bundle.prepare(archive, output, wrong_source, "main", checksum, architecture, sdk)
+            self.assertFalse(output.exists())
+            release_app_bundle.prepare(archive, output, source, "main", checksum, architecture, sdk)
+        self.assertEqual((output / release_app_bundle.ENTITLEMENTS_NAME).read_bytes(),
+                         (self.main / "Resources/Untitled-DeveloperID.entitlements").read_bytes())
+        prepared_helper = output / helper.relative_to(self.directory)
+        self.assertEqual(prepared_helper.stat().st_mode, helper.stat().st_mode)
+        release_app_bundle.resign_nested(prepared_helper, ("--sign", "-", "--options", "runtime"))
+        release_app_bundle.run("/usr/bin/codesign", "--verify", "--strict", prepared_helper)
+        self.assertEqual(release_app_bundle.signature_metadata(prepared_helper),
+                         (b"Identifier=com.untitled.app.lx-music-source", sandbox))
 
 
 class LocalFinishTests(GitFixture):
