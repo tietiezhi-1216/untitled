@@ -6,12 +6,20 @@ expected_sdk="${2:-$(xcrun --sdk macosx --show-sdk-version)}"
 expected_minimum="$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")"
 executable="$(/usr/bin/plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
 
-for binary in "$app/Contents/MacOS/$executable" \
-    "$app/Contents/Helpers/img2webp" \
-    "$app/Contents/Helpers/UntitledWirelessHistory" \
-    "$app/Contents/Helpers/UntitledWirelessSetup" \
-    "$app/Contents/Helpers/UntitledWirelessKeys" \
-    "$app/Contents/Resources/PeripheralAudio/UntitledMicrophone.driver/Contents/MacOS/UntitledMicrophone"; do
+if [[ $# -gt 2 ]]; then
+    shift 2
+    binaries=("$@")
+else
+    binaries=("$app/Contents/MacOS/$executable"
+        "$app/Contents/Helpers/img2webp"
+        "$app/Contents/Helpers/UntitledLXMusicSource"
+        "$app/Contents/Helpers/UntitledWirelessHistory"
+        "$app/Contents/Helpers/UntitledWirelessSetup"
+        "$app/Contents/Helpers/UntitledWirelessKeys"
+        "$app/Contents/Resources/PeripheralAudio/UntitledMicrophone.driver/Contents/MacOS/UntitledMicrophone")
+fi
+
+for binary in "${binaries[@]}"; do
     architectures="$(xcrun lipo -archs "$binary")"
     read -r -a archs <<< "$architectures"
     for arch in "${archs[@]}"; do

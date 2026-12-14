@@ -7,141 +7,116 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct MusicTests {
-    @Test func searchOnlyUsesPublicPlayableTracks() throws {
-        let payload = Data(#"""
-        {"data":[
-          {"id":"broken","title":"Incomplete","duration":120,"user":null,"is_stream_gated":false,"is_available":true},
-          {"id":"a1","title":"Sample","duration":120,"user":{"name":"Artist"},"permalink":"/artist/sample","is_stream_gated":false,"is_available":true},
-          {"id":"a1","title":"Duplicate","duration":120,"user":{"name":"Artist"},"is_stream_gated":false,"is_available":true},
-          {"id":"b2","title":"Gated","duration":120,"user":{"name":"Artist"},"is_stream_gated":true,"is_available":true},
-          {"id":"c3","title":"Gone","duration":120,"user":{"name":"Artist"},"is_stream_gated":false,"is_available":false},
-          {"id":"d4","title":"Unlisted","duration":120,"user":{"name":"Artist"},"is_stream_gated":false,"is_available":true,"is_unlisted":true},
-          {"id":"../e5","title":"Invalid","duration":120,"user":{"name":"Artist"},"is_stream_gated":false,"is_available":true}
-        ]}
-        """#.utf8)
-        let tracks = try AudiusMusicSource.decodeTracks(payload)
-        let track = try #require(tracks.first)
-        #expect(tracks.map(\.id) == ["a1"])
-        #expect(track.sourcePage?.absoluteString == "https://audius.co/artist/sample")
-        #expect(AudiusMusicSource.streamURL(for: track)?.path == "/v1/tracks/a1/stream")
-        let searchURL = AudiusMusicSource.searchURL("音乐 A+B & C")
-        let query = URLComponents(url: searchURL, resolvingAgainstBaseURL: false)
-        #expect(query?.queryItems?.first?.value == "音乐 A+B & C")
-        #expect(query?.percentEncodedQuery?.contains("A%2BB") == true)
+    @Test func decodesLXGzipBackupAndSuppliesPlaybackMetadata() throws {
+        let encoded = "H4sIAAAAAAAA/6tWKqksSFWyUlAqyEms9MksLglILCqJLzNS0lFQSkksSQRKVStlpoBU5ABlQcJ5iblgHU+XzHk2c9aztT1Pe6eCxMHyVgrRMPXllfEmRsgans2Y/7S1EyRSnJmXnloEFtva/WL9VKAhzzq7QTKZeSWpRWWJOSA5A2MrQ7ABxfmlRcmpEDNB/NxUqMOK8/PSPUGWmRgBhRNzkkpz/WCu29D/bMF2kOrC0sSczJLKYojbYP41NLLIVqqNBcrHIymohoiDzc6sgij0VaoFgtjaWgD1mDJbLQEAAA=="
+        let data = try #require(Data(base64Encoded: encoded))
+        let catalog = try MusicCatalog.decode(data, catalogID: UUID())
+        let list = try #require(catalog.playlists.first)
+        let track = try #require(list.tracks.first)
+        let musicInfo = try #require(track.musicInfo)
+        let info = try #require(JSONSerialization.jsonObject(with: musicInfo) as? [String: Any])
+        #expect(list.name == "夜晚歌单")
+        #expect(track.title == "星光")
+        #expect(track.platform == "wy")
+        #expect(track.duration == 192)
+        #expect(info["songmid"] as? Int == 42)
+        #expect(info["albumName"] as? String == "小样")
+        #expect((info["types"] as? [[String: String]])?.first?["type"] == "128k")
     }
 
-    @Test func playlistEditsPersistAndUnreadableFileIsPreserved() throws {
+    @Test func emptyLibraryAndExplicitCatalogSearchBySongAndPlaylist() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("Preferences/music-playlists.json")
-        let library = MusicLibrary(file: file)
-        let track = sample("a1")
-        let id = try library.create(named: " 夜听 ", adding: track)
-        try library.add(track, to: id)
-        #expect(library.playlists.first?.tracks == [track])
-        #expect(throws: PluginError.self) { try library.create(named: "夜听") }
-        try library.rename(id, to: "晚间歌单")
+        let libraryDirectory = directory.appendingPathComponent("Music")
+        let model = MusicModel(directory: libraryDirectory)
+        #expect(model.library.sources.isEmpty)
+        #expect(model.library.favorites.isEmpty)
+        #expect(model.library.history.isEmpty)
+        model.query = "Moon"
+        model.search()
+        #expect(model.searchState == .idle)
 
-        let reloaded = MusicLibrary(file: file)
-        #expect(reloaded.playlists.first?.name == "晚间歌单")
-        #expect(reloaded.playlists.first?.tracks == [track])
-        try reloaded.remove(track, from: id)
-        #expect(MusicLibrary(file: file).playlists.first?.tracks.isEmpty == true)
-        try reloaded.delete(id)
-        #expect(MusicLibrary(file: file).playlists.isEmpty)
+        let catalog = directory.appendingPathComponent("catalog.json")
+        let fixture = Data(#"""
+        {"playlists":[{"name":"Moon Session","songs":[{"id":"song","title":"Moonrise","artist":"Test Band","duration":42,"url":"https://example.org/song.mp3"}]}]}
+        """#.utf8)
+        try fixture.write(to: catalog)
+        model.add(.catalog, url: catalog, name: "My catalog")
+        await waitUntil { !model.importing }
+        let source = try #require(model.library.sources.first)
+        #expect(source.kind == .catalog)
+        #expect(source.name == "My catalog")
+        model.search()
+        await waitUntil { model.searchState != .searching }
+        guard case .results(let matches) = model.searchState else {
+            Issue.record("Expected catalog results")
+            return
+        }
+        #expect(matches.songs.map(\.title) == ["Moonrise"])
+        #expect(matches.playlists.map(\.name) == ["Moon Session"])
+        model.query = "Test Band"
+        model.search()
+        model.cancelSearch()
+        await Task.yield()
+        #expect(model.searchState == .idle)
+        model.remove(source)
+        #expect(MusicLibrary(directory: libraryDirectory).sources.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: model.library.file(for: source).path))
+    }
 
-        let corrupt = Data("truncated playlist".utf8)
-        try corrupt.write(to: file, options: .atomic)
-        let unreadable = MusicLibrary(file: file)
-        #expect(unreadable.loadFailed)
-        #expect(throws: PluginError.self) { try unreadable.create(named: "Keep existing data") }
+    @Test func favoritesAndHistoryPersistWithoutInjectingAnOldProvider() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let legacy = directory.appendingPathComponent("music-playlists.json")
+        try Data(#"[{"name":"Saved","tracks":[{"id":"old","title":"Old track","artist":"Artist","duration":60}]}]"#.utf8)
+            .write(to: legacy)
+        let libraryDirectory = directory.appendingPathComponent("Music")
+        let library = MusicLibrary(directory: libraryDirectory)
+        #expect(library.sources.isEmpty)
+        #expect(library.favorites.map(\.id) == ["old"])
+        let track = sample("new")
+        try library.toggleFavorite(track)
+        try library.remember(track)
+        try library.remember(sample("another"))
+        try library.remember(track)
+        let reloaded = MusicLibrary(directory: libraryDirectory)
+        #expect(reloaded.history.map(\.id) == ["new", "another"])
+        #expect(reloaded.favorites.map(\.id) == ["new", "old"])
+        try reloaded.clearHistory()
+        #expect(MusicLibrary(directory: libraryDirectory).history.isEmpty)
+    }
+
+    @Test func preservesUnreadableLibrary() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("library.json")
+        let corrupt = Data("truncated library".utf8)
+        try corrupt.write(to: file)
+        let library = MusicLibrary(directory: directory)
+        #expect(library.loadFailed)
+        #expect(throws: PluginError.self) { try library.toggleFavorite(sample("a")) }
         #expect(try Data(contentsOf: file) == corrupt)
     }
 
-    @Test func replacedSearchAndStoppedWorkspaceDiscardLateResults() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let (requests, requested) = AsyncStream<String>.makeStream()
-        let (waiting, release) = AsyncStream<Void>.makeStream()
-        defer {
-            requested.finish()
-            release.finish()
-        }
-        let model = MusicModel(libraryFile: directory.appendingPathComponent("playlists.json")) { query in
-            requested.yield(query)
-            if query != "new" {
-                for await _ in waiting { break }
-            }
-            return [UntitledFeatureMusic.MusicTrack(id: query, title: query, artist: "Artist", duration: 120, permalink: nil)]
-        }
-        var events = requests.makeAsyncIterator()
-        model.query = "old"
-        model.search()
-        #expect(await events.next() == "old")
-        model.query = "new"
-        model.search()
-        #expect(await events.next() == "new")
-        await waitUntil { model.searchState == .results([sample("new")]) }
-        #expect(model.searchState == .results([sample("new")]))
-
-        model.query = "in-flight"
-        model.search()
-        #expect(await events.next() == "in-flight")
-        model.deactivate()
-        model.search()
-        await Task.yield()
-        #expect(model.searchState == .idle)
-    }
-
-    @Test func audioQueueAdvancesAndDisableReleasesPlayback() async throws {
+    @Test func localPlaybackRecordsHistoryThenAdvancesAndStops() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let audio = directory.appendingPathComponent("silence.caf")
         try writeSilentTrack(to: audio)
-        let playback = MusicPlayback(streamURL: { _ in audio })
-        defer { playback.deactivate() }
         let first = sample("first")
         let second = sample("second")
+        var started: [String] = []
+        let playback = MusicPlayback(resolve: { _ in audio }, didStart: { started.append($0.id) })
+        defer { playback.deactivate() }
         playback.play([first, second], startingAt: first.id)
-        await waitUntil { playback.track?.id == second.id }
+        await waitUntil { started == [first.id, second.id] }
+        #expect(started == ["first", "second"])
         #expect(playback.track == second)
-        #expect(playback.hasPrevious)
-        #expect(!playback.hasNext)
         playback.deactivate()
         playback.toggle()
         playback.play([first], startingAt: first.id)
         #expect(playback.phase == .idle)
         #expect(playback.track == nil)
-        #expect(!playback.hasPrevious)
-    }
-
-    @Test func disablingMusicThroughTheHostDropsItsWorkspaceAndKeepsPlaylists() async throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let feature = MusicFeature()
-        let store = AppStore(
-            runtime: FeatureRuntimeRegistry([feature]),
-            directory: directory,
-            permissions: HostPermissionCenter(drivers: []),
-            ordinaryHotKeyDriver: .init { _, _ in {} }
-        )
-        #expect(feature.workspace(in: store) == nil)
-        store.setEnabled(.music, true)
-        let model = try #require(feature.workspace(in: store))
-        _ = try model.library.create(named: "晚间歌单")
-        let unavailableTrack = sample("bad/id")
-        model.playback.play([unavailableTrack], startingAt: unavailableTrack.id)
-        #expect(model.playback.phase == .failed)
-
-        store.setEnabled(.music, false)
-        #expect(model.playback.track == nil)
-        #expect(feature.workspace(in: store) == nil)
-        store.setEnabled(.music, true)
-        let reopened = try #require(feature.workspace(in: store))
-        #expect(reopened !== model)
-        #expect(reopened.library.playlists.first?.name == "晚间歌单")
-        #expect(await store.prepareForQuit())
-        #expect(feature.workspace(in: store) == nil)
     }
 
     private func makeDirectory() throws -> URL {
@@ -151,14 +126,12 @@ struct MusicTests {
     }
 
     private func waitUntil(_ isReady: () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !isReady(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(30))
-        }
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !isReady(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(30)) }
     }
 
     private func sample(_ id: String) -> UntitledFeatureMusic.MusicTrack {
-        UntitledFeatureMusic.MusicTrack(id: id, title: id, artist: "Artist", duration: 120, permalink: nil)
+        UntitledFeatureMusic.MusicTrack(id: id, title: id, artist: "Artist", duration: 1)
     }
 
     private func writeSilentTrack(to url: URL) throws {

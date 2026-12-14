@@ -14,6 +14,14 @@ on:
         description: Allow an explicitly approved maintenance snapshot with the older source layout
         default: false
         type: boolean
+      archive_host:
+        description: Return the verified release app to the protected release workflow
+        default: false
+        type: boolean
+    outputs:
+      host_build:
+        description: Same-run artifact name, archive SHA-256, architecture and build SDK
+        value: ${{ jobs.verify.outputs.host_build }}
 
 permissions:
   contents: read
@@ -21,6 +29,8 @@ permissions:
 jobs:
   verify:
     runs-on: macos-26
+    outputs:
+      host_build: ${{ steps.archive.outputs.host_build }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -54,3 +64,31 @@ jobs:
       - name: Verify the Xcode-built app SDK
         if: ${{ !inputs.approved_source || hashFiles('scripts/check-app-sdk.sh') != '' }}
         run: /bin/bash scripts/check-app-sdk.sh "$RUNNER_TEMP/untitled-xcode/Build/Products/Debug/Untitled.app"
+      - name: Archive the verified app
+        id: archive
+        if: ${{ inputs.archive_host && github.ref == 'refs/heads/main' && !github.event.repository.fork }}
+        env:
+          SOURCE: ${{ inputs.source_sha }}
+          APPROVED_SOURCE: ${{ inputs.approved_source }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$SOURCE" ]]
+          app=dist/release/Untitled.app
+          archive="$RUNNER_TEMP/Untitled.app.zip"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+          sha256="$(/usr/bin/shasum -a 256 "$archive")"
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          # The earliest approved snapshot predates linked SDK validation.
+          if [[ "$APPROVED_SOURCE" == true && ! -f scripts/check-app-sdk.sh ]]; then
+            sdk=''
+          fi
+          printf 'host_build={"name":"verified-host-%s-%s","sha256":"%s","architecture":"%s","sdk":"%s"}\n' \
+            "$SOURCE" "$GITHUB_RUN_ATTEMPT" "${sha256%% *}" "$(uname -m)" "$sdk" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ inputs.archive_host && github.ref == 'refs/heads/main' && !github.event.repository.fork }}
+        with:
+          name: ${{ fromJSON(steps.archive.outputs.host_build).name }}
+          path: ${{ runner.temp }}/Untitled.app.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

@@ -77,6 +77,7 @@ jobs:
     with:
       source_sha: ${{ needs.plan.outputs.source }}
       approved_source: ${{ needs.plan.outputs.source_policy == 'approved' }}
+      archive_host: ${{ needs.plan.outputs.host != 'null' }}
 
   sign-host:
     if: ${{ !inputs.dry_run && needs.plan.outputs.host != 'null' }}
@@ -95,34 +96,34 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require Apple notarization credentials
-        env:
-          UNTITLED_NOTARY_APPLE_ID: ${{ secrets.UNTITLED_NOTARY_APPLE_ID }}
-          UNTITLED_NOTARY_PASSWORD: ${{ secrets.UNTITLED_NOTARY_PASSWORD }}
-          UNTITLED_DEVELOPER_ID_TEAM: ${{ vars.UNTITLED_DEVELOPER_ID_TEAM }}
-        run: |
-          : "${UNTITLED_DEVELOPER_ID_TEAM:?Set the Apple Developer Team ID in the release environment}"
-          : "${UNTITLED_NOTARY_APPLE_ID:?Set the Apple ID secret in the release environment}"
-          : "${UNTITLED_NOTARY_PASSWORD:?Set the Apple app-specific password secret in the release environment}"
       - name: Check the published host baseline
         env:
           GH_TOKEN: ${{ github.token }}
           UNTITLED_ADOPTED_HOST_BASELINE: ${{ vars.UNTITLED_ADOPTED_HOST_BASELINE }}
         run: python3 scripts/release_assets.py check-host --repo "$GITHUB_REPOSITORY" --source "$SOURCE" --tag "$TAG" --channel "$CHANNEL" --source-policy "$SOURCE_POLICY"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Download only from the successful CI dependency in this workflow run.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          ref: ${{ needs.plan.outputs.source }}
-          path: release-source
-          persist-credentials: false
-      - name: Build, sign, notarize, and package the host
-        working-directory: release-source
+          name: ${{ fromJSON(needs.verify-release.outputs.host_build).name }}
+          path: ${{ runner.temp }}/verified-host
+      - name: Validate the verified app and load source entitlements
+        env:
+          HOST_SHA256: ${{ fromJSON(needs.verify-release.outputs.host_build).sha256 }}
+          HOST_ARCH: ${{ fromJSON(needs.verify-release.outputs.host_build).architecture }}
+          HOST_SDK: ${{ fromJSON(needs.verify-release.outputs.host_build).sdk }}
+        run: |
+          python3 scripts/release_app_bundle.py prepare \
+            --archive "$RUNNER_TEMP/verified-host/Untitled.app.zip" --output "$RUNNER_TEMP/host-for-signing" \
+            --source "$SOURCE" --source-policy "$SOURCE_POLICY" --sha256 "$HOST_SHA256" \
+            --architecture "$HOST_ARCH" --sdk "$HOST_SDK"
+      - name: Sign, notarize, and package the verified host
         env:
           UNTITLED_DEVELOPER_ID_P12: ${{ secrets.UNTITLED_DEVELOPER_ID_P12 }}
           UNTITLED_DEVELOPER_ID_PASSWORD: ${{ secrets.UNTITLED_DEVELOPER_ID_PASSWORD }}
           UNTITLED_DEVELOPER_ID_TEAM: ${{ vars.UNTITLED_DEVELOPER_ID_TEAM }}
           UNTITLED_NOTARY_APPLE_ID: ${{ secrets.UNTITLED_NOTARY_APPLE_ID }}
           UNTITLED_NOTARY_PASSWORD: ${{ secrets.UNTITLED_NOTARY_PASSWORD }}
-        run: bash ../scripts/sign-release-app.sh "$RUNNER_TEMP/host-package"
+        run: bash scripts/sign-release-app.sh "$RUNNER_TEMP/host-for-signing" "$RUNNER_TEMP/host-package"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: host-${{ env.TAG }}

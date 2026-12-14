@@ -2,7 +2,10 @@
 set -euo pipefail
 
 # This script is run by the protected GitHub-hosted macOS release job.
-output="${1:?Specify a new package directory}"
+prepared="${1:?Specify the verified app directory}"
+output="${2:?Specify a new package directory}"
+app="$prepared/Untitled.app"
+entitlements="$prepared/Untitled-DeveloperID.entitlements"
 script_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${UNTITLED_DEVELOPER_ID_P12:?Configure UNTITLED_DEVELOPER_ID_P12 in the release environment}"
 : "${UNTITLED_DEVELOPER_ID_PASSWORD:?Configure UNTITLED_DEVELOPER_ID_PASSWORD in the release environment}"
@@ -43,10 +46,10 @@ if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
     exit 1
 fi
 
-# The build receives the certificate selector. The notarization login stays in this shell.
+# Re-sign the verified bundle. The notarization login stays in this shell.
 /usr/bin/env -u UNTITLED_NOTARY_APPLE_ID -u UNTITLED_NOTARY_PASSWORD \
-    UNTITLED_SIGNING_IDENTITY="$identity" ./scripts/build-app.sh release
-app="$PWD/dist/release/Untitled.app"
+    python3 "$script_directory/release_app_bundle.py" sign \
+    --app "$app" --entitlements "$entitlements" --identity "$identity"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$temporary/Untitled.zip"
 /usr/bin/xcrun notarytool submit "$temporary/Untitled.zip" \
     --apple-id "$UNTITLED_NOTARY_APPLE_ID" --team-id "$UNTITLED_DEVELOPER_ID_TEAM" \

@@ -2,7 +2,7 @@ import Foundation
 
 package enum HostInfo {
     package static let name = "Untitled"
-    package static let version = "0.21.0"
+    package static let version = "0.22.0"
     package static let bundleIdentifier = "com.untitled.app"
     package static let repository = URL(string: "https://github.com/tietiezhi-1216/untitled")!
 }
@@ -88,7 +88,7 @@ package enum FeatureID: String, CaseIterable, Identifiable, Codable, Hashable, S
         case .peripheralSharing: "多台 Mac 间低延迟共享键鼠、剪贴板与音频"
         case .wirelessMic: "小米蓝牙遥控器语音采集与虚拟麦克风"
         case .proxy: "sing-box 代理内核、节点延迟与局域网共享"
-        case .music: "搜索和播放 Audius 音乐，收藏到本机歌单"
+        case .music: "导入洛雪音源、搜索歌曲和歌单、查看历史与收藏"
         case .shortcuts: "全局热键快速启动应用、网址与系统快捷指令"
         }
     }
