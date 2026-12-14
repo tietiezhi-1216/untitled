@@ -32,7 +32,6 @@ enum WeChatASRProtocol {
     static let defaultPacketIntervalMs = 100
     static let minPacketIntervalMs = 30
     static let maxPacketIntervalMs = 240
-    static let finalTimeoutSeconds: Double = 8.0
     static let sessionCacheTTLSeconds: Double = 900.0
     static let standbyCredentialRefreshSeconds: Double = 720.0
     static let standbyPingIntervalSeconds: Double = 45.0
@@ -167,6 +166,7 @@ struct WeChatTranscriptState: Sendable {
     private(set) var isPolished = false
     private(set) var asrEnded = false
     private(set) var isTerminal = false
+    private(set) var recognitionRevision = 0
 
     private var progressOrder = Order(acknowledged: 0, seq: -1)
     private var textOrder = Order(acknowledged: 0, seq: -1)
@@ -184,6 +184,7 @@ struct WeChatTranscriptState: Sendable {
     mutating func accept(_ response: WeChatRecognizeResponse, voiceID: String) throws -> Bool {
         guard response.voiceID == voiceID else { return false }
         let previousText = currentText
+        let previousProgress = (progressOrder.acknowledged, basicPolishProgress, aggressivePolishProgress, asrEnded, isTerminal)
 
         if let maxSize = response.maxPacketSize, maxSize > 0 {
             packetLimit = min(WeChatASRProtocol.maxPacketBytes, max(WeChatASRProtocol.minPacketBytes, Int(maxSize)))
@@ -243,7 +244,12 @@ struct WeChatTranscriptState: Sendable {
             }
         }
 
-        return currentText != previousText
+        let textChanged = currentText != previousText
+        let progress = (progressOrder.acknowledged, basicPolishProgress, aggressivePolishProgress, asrEnded, isTerminal)
+        if textChanged || progress != previousProgress {
+            recognitionRevision += 1
+        }
+        return textChanged
     }
 
     func finalText(afterFinish: Bool, hadAudio: Bool) throws -> String {
