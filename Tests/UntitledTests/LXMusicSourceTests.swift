@@ -28,7 +28,7 @@ struct LXMusicSourceTests {
     @Test func signedHelperHandlesPlaybackAndStopsHungScripts() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let helper = try stageHelper(in: directory)
+        let helper = try await stageHelper(in: directory)
         let script = Data(#"""
         /** @name Generated LX fixture */
         const { EVENT_NAMES, on, send, request, utils, currentScriptInfo } = lx;
@@ -75,7 +75,7 @@ struct LXMusicSourceTests {
         #expect(try await LXMusicSource.inspect(script, helperURL: helper) == expected)
     }
 
-    private func stageHelper(in directory: URL) throws -> URL {
+    private func stageHelper(in directory: URL) async throws -> URL {
         let contents = directory.appendingPathComponent("LXFixture.app/Contents")
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -86,9 +86,11 @@ struct LXMusicSourceTests {
         stage.environment = ProcessInfo.processInfo.environment.merging([
             "UNTITLED_SIGNING_IDENTITY": "-", "TMPDIR": directory.path,
         ]) { _, testValue in testValue }
-        try stage.run()
-        stage.waitUntilExit()
-        try #require(stage.terminationStatus == 0)
+        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, any Error>) in
+            stage.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+            do { try stage.run() } catch { continuation.resume(throwing: error) }
+        }
+        try #require(status == 0)
         return contents.appendingPathComponent("Helpers/UntitledLXMusicSource")
     }
 }

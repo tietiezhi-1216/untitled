@@ -439,8 +439,14 @@ private final class LXProcess: Sendable {
     private let output: FileHandle
     private let readQueue = DispatchQueue(label: "com.untitled.app.lx-read", qos: .userInitiated)
     private let writeQueue = DispatchQueue(label: "com.untitled.app.lx-write", qos: .userInitiated)
+    private struct Exit {
+        var status: Int32?
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
     private let buffered = OSAllocatedUnfairLock(initialState: Data())
     private let stopped = OSAllocatedUnfairLock(initialState: false)
+    private let exit = OSAllocatedUnfairLock(initialState: Exit())
 
     init(_ executable: URL, arguments: [String] = []) throws {
         let stdin = Pipe(), stdout = Pipe()
@@ -455,12 +461,22 @@ private final class LXProcess: Sendable {
         process.standardInput = stdin.fileHandleForReading
         process.standardOutput = stdout.fileHandleForWriting
         process.standardError = FileHandle.nullDevice
+        let exit = self.exit
+        process.terminationHandler = { child in
+            let waiter = exit.withLock { state in
+                state.status = child.terminationStatus
+                let waiter = state.waiter
+                state.waiter = nil
+                return waiter
+            }
+            waiter?.resume()
+        }
         do { try process.run() } catch { throw LXMusicSource.Failure.helper }
         try? stdin.fileHandleForReading.close()
         try? stdout.fileHandleForWriting.close()
     }
 
-    var exitStatus: Int32 { process.terminationStatus }
+    var exitStatus: Int32? { exit.withLock { $0.status } }
 
     func bounded<Result: Sendable>(by duration: Duration, _ operation: @escaping @Sendable () async throws -> Result) async throws -> Result {
         let outcome: Swift.Result<Result, any Error>
@@ -485,10 +501,12 @@ private final class LXProcess: Sendable {
             outcome = .success(value)
         } catch { outcome = .failure(error) }
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                self.process.waitUntilExit()
-                continuation.resume()
+            let finished = exit.withLock { state in
+                guard state.status == nil else { return true }
+                state.waiter = continuation
+                return false
             }
+            if finished { continuation.resume() }
         }
         try Task.checkCancellation()
         return try outcome.get()
