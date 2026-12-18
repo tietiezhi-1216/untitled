@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, untitled-mac]
     outputs:
       host_build: ${{ steps.archive.outputs.host_build }}
     steps:
@@ -43,26 +43,44 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/release_plan.py --source "$GITHUB_SHA" --base "$BASE"
       - name: Toolchain
+        id: toolchain
         run: |
-          xcodebuild -version
+          swift --version
           xcrun --sdk macosx --show-sdk-version
+          if xcodebuild -version >/dev/null 2>&1; then
+            xcodebuild -version
+            echo "has_xcode=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_xcode=false" >> "$GITHUB_OUTPUT"
+            echo "完整 Xcode 不可用，使用 Command Line Tools 工具链；跳过 Xcode target 构建。"
+          fi
       - name: Validate agent delivery automation without credentials
         if: ${{ !inputs.approved_source || hashFiles('.github/scripts/agent-pr.test.cjs') != '' }}
         run: |
           node --test .github/scripts/agent-pr.test.cjs
           python3 -m unittest discover -s Tests/Automation
       - name: Build and test
-        run: swift test --sdk "$(xcrun --sdk macosx --show-sdk-path)" --no-parallel
+        env:
+          HAS_XCODE: ${{ steps.toolchain.outputs.has_xcode }}
+        run: |
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          arguments=(--sdk "$sdk" --no-parallel)
+          if [[ "$HAS_XCODE" != "true" ]]; then
+            testing_macros="$(dirname "$(dirname "$(xcrun --find swift)")")/lib/swift/host/plugins/testing/libTestingMacros.dylib"
+            arguments+=(-Xswiftc -load-plugin-library -Xswiftc "$testing_macros")
+          fi
+          swift test "${arguments[@]}"
       - name: Build app
         env:
           UNTITLED_SIGNING_IDENTITY: '-'
         run: ./scripts/build-app.sh release
       - name: Build Xcode target
+        if: ${{ steps.toolchain.outputs.has_xcode == 'true' }}
         run: |
           xcodebuild -project Untitled.xcodeproj -scheme Untitled -configuration Debug -sdk macosx \
             -derivedDataPath "$RUNNER_TEMP/untitled-xcode" CODE_SIGNING_ALLOWED=NO build
       - name: Verify the Xcode-built app SDK
-        if: ${{ !inputs.approved_source || hashFiles('scripts/check-app-sdk.sh') != '' }}
+        if: ${{ steps.toolchain.outputs.has_xcode == 'true' && (!inputs.approved_source || hashFiles('scripts/check-app-sdk.sh') != '') }}
         run: /bin/bash scripts/check-app-sdk.sh "$RUNNER_TEMP/untitled-xcode/Build/Products/Debug/Untitled.app"
       - name: Archive the verified app
         id: archive

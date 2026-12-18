@@ -1,6 +1,6 @@
 # Untitled 签发机与跨设备安装
 
-日常版本由 [GitHub 自动发布流水线](DEVELOPMENT.md#github-自动发布)在标准运行器签发。本文记录跨设备安装验收，以及需要单独生成验收包时的签发机流程。测试 Mac 安装签发的 `Untitled.app`，由本机使用者按需授予系统权限。
+日常版本由 [GitHub 自动发布流水线](DEVELOPMENT.md#github-自动发布)在仓库 self-hosted macOS 运行器 `untitled-mac` 签发。本文记录跨设备安装验收，以及需要单独生成验收包时的签发机流程。测试 Mac 安装签发的 `Untitled.app`，由本机使用者按需授予系统权限。
 
 ## 权限和签名分别存在哪里
 
@@ -16,7 +16,7 @@
 
 ## 在签发机上单独生成验收包
 
-1. 继续让 GitHub 托管 CI 跑分支与 PR。**不要**把有发布私钥的 Mac 注册为公开仓库的 runner。签发机使用专用 macOS 账号和钥匙串；将审阅过的 `scripts/release-worker.py` 及同目录的 `scripts/check-app-sdk.sh` 固定在独立工具目录，不在构建时从候选提交刷新签发控制脚本。构建只针对已经人工审阅的提交；干净检出不等于恶意代码隔离。
+1. 公开仓库不要把有发布私钥的 Mac 注册为 runner；本仓库已设为私有并使用仓库 self-hosted 运行器 `untitled-mac`。签发机使用专用 macOS 账号和钥匙串；将审阅过的 `scripts/release-worker.py` 及同目录的 `scripts/check-app-sdk.sh` 固定在独立工具目录，不在构建时从候选提交刷新签发控制脚本。构建只针对已经人工审阅的提交；干净检出不等于恶意代码隔离。
 2. 签发账号准备最新 macOS SDK、有效的 Developer ID Application 身份、对应指纹文件和 GitHub CLI。首次使用 Apple 公证，在该账号终端交互配置一个本地钥匙串 profile，不用 `--sync`，不要把密钥提交到仓库或发给开发设备：
 
    ```bash

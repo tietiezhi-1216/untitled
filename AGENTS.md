@@ -46,7 +46,7 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 - GitHub 对同仓库、有写权限作者的 Agent 分支提供自动 PR 兜底；只处理已登记的 PR，不接管旧 PR 或 fork。CI 只读运行；有写权限的编排工作流只运行受保护 `main` 的代码，不检出或执行 PR 代码。
 - `verify` 等必需检查通过且无冲突才会合并；基线落后时正常合入 `main` 后重跑检查。失败不伪造成功，冲突不强合。需要暂停时设为 Draft 或添加 `no-automerge` 标签。
 - 自动合并后核对 PR 确为 `MERGED`、目标为 main，记录合并提交并确认它已进入最新 `origin/main`。仅推送、排队或 CI 通过不能报告“已合并”；Squash 后也不能仅凭原功能提交是否为 main 祖先判断交付。失败或冲突时保留 worktree，报告阻塞，不进入清理。
-- 仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED` 默认设为 `true`。每次 PR 合入受保护 main 后，`Untitled release` 按准确的合并 SHA 生成 [独立发布计划](docs/DEVELOPMENT.md#独立发布宿主与插件)，计划中有新版本时对同一 SHA 重跑只读 CI。统一使用 GitHub 标准运行器。macOS CI 和宿主构建签名使用 `macos-26`，发布计划、插件打包和 Release 上传验证使用 `ubuntu-latest`。签名凭据由受保护的 `release` 环境提供。
+- 仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED` 默认设为 `true`。每次 PR 合入受保护 main 后，`Untitled release` 按准确的合并 SHA 生成 [独立发布计划](docs/DEVELOPMENT.md#独立发布宿主与插件)，计划中有新版本时对同一 SHA 重跑只读 CI。macOS CI 和宿主构建签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。签名凭据由受保护的 `release` 环境提供。
 - 宿主原生或随宿主编译的能力变更时递增宿主版本和构建号，同步 `HostInfo.version`，发布 `v<宿主版本>` 和应用 ZIP。宿主自动用 Developer ID 签名，正式版另完成 Apple 公证，Release 标明渠道。声明式插件包有变更时递增该插件的清单版本并发布独立 ZIP，同仓插件用 `plugin-<slug>-v<版本>`，独立仓库使用自己的标签。需要新宿主能力的插件声明最低兼容版本，流水线验证已公开的兼容宿主。纯文档和流程改动按空发布计划交付。
 - 流水线验证 Release 已公开，并从公开链接下载资产核对 SHA-256。本机 Agent 收尾时再次核对对应标签、版本、下载与 SHA-256，按本机应用交付规则完成验收，再保存产物和交付记录。确认任务 worktree 已交付、干净且没有会话继续使用后，归档必要记录与产物，再从 worktree 外用普通 `git worktree remove` 移除自行创建的工作树，不用 `--force`，不动别的任务。推送、合并、发布或归档受阻时保留现场并说明原因。
 - 在干净、确实检出 `main` 的工作区执行 `git pull --ff-only origin main`，核对与最新 `origin/main` 一致。优先用已有的干净 `main` 检出；没有时，仅在集成或收尾需要时临时创建项目内的 `main` 工作树，用完确认干净后从目录外移除。保留 `main` 分支，不切换有并行改动的主检出。交付分别核对源码、发布资产、本机安装及真机验证。
