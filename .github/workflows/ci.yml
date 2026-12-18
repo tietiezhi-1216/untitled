@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, untitled-mac]
     outputs:
       host_build: ${{ steps.archive.outputs.host_build }}
     steps:

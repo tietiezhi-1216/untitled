@@ -82,7 +82,7 @@ jobs:
   sign-host:
     if: ${{ !inputs.dry_run && needs.plan.outputs.host != 'null' }}
     needs: [plan, verify-release]
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, untitled-mac]
     timeout-minutes: 80
     environment: release
     env:
