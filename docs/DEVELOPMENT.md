@@ -40,7 +40,7 @@ swift test --no-parallel \
   -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
 ```
 
-应用打包以 `xcrun --sdk macosx` 选出的 SDK 为准，最低构建 SDK 为 26，本机工具链为 27.0。需要更新 SDK 时请更新或切换 Xcode / Command Line Tools，无需更改最低运行版本 macOS 14.0。`build-app.sh` 在签名前校验主程序、WebP helper 和随包音频驱动各架构的 Mach-O SDK 与最低版本；CI 同时校验 Xcode 产物，使用仓库 self-hosted 运行器 `untitled-mac` 上的 Xcode 工具链。
+应用打包以 `xcrun --sdk macosx` 选出的 SDK 为准，最低构建 SDK 为 26，本机工具链为 27.0。需要更新 SDK 时请更新或切换 Xcode / Command Line Tools，无需更改最低运行版本 macOS 14.0。`build-app.sh` 在签名前校验主程序、WebP helper 和随包音频驱动各架构的 Mach-O SDK 与最低版本；CI 在运行器安装完整 Xcode 时同时校验 Xcode 产物；仅有 Command Line Tools 时跳过 Xcode target 构建。
 
 构建结果位于 `dist/debug/Untitled.app` 或 `dist/release/Untitled.app`，使用当前 Mac 的架构。命令行与 Xcode 均不启用 App Sandbox，保留系统隐私授权。图标由 `scripts/build-icon.sh` 从选定的裂变原图生成，随应用打包。
 
@@ -346,9 +346,9 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 ### GitHub 自动发布
 
-日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。macOS CI 和宿主签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。`untitled-mac` 运行器需安装完整 Xcode（最低构建 SDK 26）并保持 runner 服务在线。
+日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。macOS CI 和宿主签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。`untitled-mac` 运行器需保持 Command Line Tools（最低构建 SDK 26）与 runner 服务在线；安装完整 Xcode 后 CI 自动增加 Xcode target 构建与产物 SDK 校验。
 
-有宿主版本待发布时，只读 CI 完成测试、应用与 Xcode 构建后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
+有宿主版本待发布时，只读 CI 完成测试与应用构建（运行器有完整 Xcode 时还包含 Xcode target 构建）后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
 
 宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
 
