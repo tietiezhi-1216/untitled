@@ -60,7 +60,16 @@ jobs:
           node --test .github/scripts/agent-pr.test.cjs
           python3 -m unittest discover -s Tests/Automation
       - name: Build and test
-        run: swift test --sdk "$(xcrun --sdk macosx --show-sdk-path)" --no-parallel
+        env:
+          HAS_XCODE: ${{ steps.toolchain.outputs.has_xcode }}
+        run: |
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          arguments=(--sdk "$sdk" --no-parallel)
+          if [[ "$HAS_XCODE" != "true" ]]; then
+            testing_macros="$(dirname "$(dirname "$(xcrun --find swift)")")/lib/swift/host/plugins/testing/libTestingMacros.dylib"
+            arguments+=(-Xswiftc -load-plugin-library -Xswiftc "$testing_macros")
+          fi
+          swift test "${arguments[@]}"
       - name: Build app
         env:
           UNTITLED_SIGNING_IDENTITY: '-'

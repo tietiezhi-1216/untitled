@@ -32,7 +32,7 @@ python3 scripts/package-plugins.py --tag v0.13.0
 # 仅在 Release 资产实际发布后，追加 --write-catalog 更新在线商店
 ```
 
-AppKit 窗口焦点测试请显式串行运行 `swift test --no-parallel`，避免多个界面测试互相抢夺 key window。若 Swift 6.4 命令行工具报告找不到 `TestingMacros`，可显式传入随工具链安装的插件路径（完整 Xcode 通常无需此选项）：
+AppKit 窗口焦点测试请显式串行运行 `swift test --no-parallel`，避免多个界面测试互相抢夺 key window。若 Swift 6.4 命令行工具报告找不到 `TestingMacros`，可显式传入随工具链安装的插件路径（完整 Xcode 通常无需此选项；仅有 Command Line Tools 的 CI 会自动传入）：
 
 ```bash
 swift test --no-parallel \
