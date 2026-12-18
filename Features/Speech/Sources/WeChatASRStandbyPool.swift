@@ -11,7 +11,7 @@ enum WeChatSocketMessage: Sendable {
 protocol WeChatWebSocketConnection: AnyObject, Sendable {
     func send(_ data: Data) async throws
     func receive() async throws -> WeChatSocketMessage
-    func sendPing() async throws
+    func sendPing(timeout: Duration) async throws
     func close()
 }
 
@@ -29,6 +29,90 @@ private final class WeChatStrictDelegate: NSObject, URLSessionTaskDelegate, Send
         newRequest request: URLRequest
     ) async -> URLRequest? {
         nil
+    }
+}
+
+/// Resolves a checked continuation exactly once. URLSession's WebSocket ping
+/// completion can race with an explicit close/timeout, so every callback path
+/// must pass through this gate before touching Swift's continuation state.
+final class WeChatContinuationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var cancelled = false
+
+    init(_ continuation: CheckedContinuation<Void, Error>) {
+        self.continuation = continuation
+    }
+
+    init() {}
+
+    @discardableResult
+    func install(_ continuation: CheckedContinuation<Void, Error>) -> Bool {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return false
+        }
+        self.continuation = continuation
+        lock.unlock()
+        return true
+    }
+
+    func resume(with error: Error?) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        guard let continuation else { return }
+        if let error {
+            continuation.resume(throwing: error)
+        } else {
+            continuation.resume()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(throwing: CancellationError())
+    }
+}
+
+private enum WeChatSocketPingError: LocalizedError {
+    case timedOut
+
+    var errorDescription: String? {
+        "微信语音连接心跳超时。"
+    }
+}
+
+private final class WeChatPingTimeoutTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var cancelled = false
+
+    func install(_ task: Task<Void, Never>) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        self.task = task
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        self.task = nil
+        lock.unlock()
+        task?.cancel()
     }
 }
 
@@ -54,15 +138,31 @@ private final class URLSessionWeChatSocket: WeChatWebSocketConnection {
         }
     }
 
-    func sendPing() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            task.sendPing { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
+    func sendPing(timeout: Duration) async throws {
+        let gate = WeChatContinuationGate()
+        let timeoutTask = WeChatPingTimeoutTask()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard gate.install(continuation) else { return }
+                let deadlineTask = Task { [weak self] in
+                    do {
+                        try await ContinuousClock().sleep(for: timeout)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    gate.resume(with: WeChatSocketPingError.timedOut)
+                    self?.close()
+                }
+                timeoutTask.install(deadlineTask)
+                self.task.sendPing { error in
+                    timeoutTask.cancel()
+                    gate.resume(with: error)
                 }
             }
+        } onCancel: {
+            timeoutTask.cancel()
+            gate.cancel()
         }
     }
 
@@ -164,17 +264,8 @@ actor WeChatNotifyChannel {
 
     func ping(timeout: Duration = .seconds(5)) async -> Bool {
         guard !closed else { return false }
-        let activeSocket = socket
-        let timeoutTask = Task {
-            do {
-                try await ContinuousClock().sleep(for: timeout)
-                guard !Task.isCancelled else { return }
-                activeSocket.close()
-            } catch {}
-        }
-        defer { timeoutTask.cancel() }
         do {
-            try await activeSocket.sendPing()
+            try await socket.sendPing(timeout: timeout)
             return !closed
         } catch {
             close()

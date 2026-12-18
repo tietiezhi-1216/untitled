@@ -914,6 +914,7 @@ struct WeChatASRTests {
         private var waiter: CheckedContinuation<WeChatSocketMessage, Error>?
         private var closed = false
         private var closeRecorded = false
+        private var pingContinuations: [CheckedContinuation<Void, Error>] = []
 
         init(server: FakeWeChatServer, ackStatus: UInt64) {
             self.server = server
@@ -940,8 +941,19 @@ struct WeChatASRTests {
             enqueue(.failure(PluginError.invalid("simulated server close")))
         }
 
-        func sendPing() throws {
+        func sendPing() async throws {
             guard !closed else { throw PluginError.invalid("socket closed") }
+            return try await withCheckedThrowingContinuation { continuation in
+                pingContinuations.append(continuation)
+            }
+        }
+
+        func resolvePing(_ result: Result<Void, Error>) {
+            let continuations = pingContinuations
+            pingContinuations.removeAll(keepingCapacity: false)
+            for continuation in continuations {
+                continuation.resume(with: result)
+            }
         }
 
         func close() {
@@ -988,9 +1000,21 @@ struct WeChatASRTests {
 
         func send(_ data: Data) async throws { try await state.send(data) }
         func receive() async throws -> WeChatSocketMessage { try await state.receive() }
-        func sendPing() async throws { try await state.sendPing() }
+        func sendPing(timeout: Duration) async throws { try await state.sendPing() }
         func close() { Task { await state.close() } }
         func enqueueIncoming(_ message: WeChatSocketMessage) async { await state.enqueueIncoming(message) }
         func failFromServer() async { await state.failFromServer() }
+        func resolvePing(_ result: Result<Void, Error>) async { await state.resolvePing(result) }
+    }
+
+    @Test func continuationGateResolvesOnlyOnceAcrossConcurrentCallers() async throws {
+        let gate = WeChatContinuationGate()
+        await withTaskGroup(of: Void.self) { group in
+            for index in 0..<64 {
+                group.addTask {
+                    gate.resume(with: index.isMultiple(of: 2) ? nil : PluginError.invalid("late ping"))
+                }
+            }
+        }
     }
 }
