@@ -21,13 +21,41 @@ package struct HostSoftwareUpdateView: View {
                     .multilineTextAlignment(.center).lineLimit(3)
                     .accessibilityIdentifier("host.update.status")
             }
+            if let reason = update.installUnavailableReason, let release,
+               release.installPackage(for: update.installed) != nil {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).lineLimit(2)
+                    .accessibilityIdentifier("host.update.installUnavailable")
+            }
             HStack(spacing: 12) {
                 if update.isChecking {
                     ProgressView().controlSize(.small)
                     Button("取消") { update.cancel() }.disabled(update.isCancelling)
+                } else if update.isPreparingUpdate {
+                    if let fraction = update.installFraction {
+                        ProgressView(value: fraction).frame(width: 220)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("取消") { update.cancelInstall() }.disabled(update.isCancellingInstall)
+                        .accessibilityIdentifier("host.update.cancelInstall")
+                } else if update.isInstallingUpdate {
+                    ProgressView().controlSize(.small)
+                    Button("正在重启…") {}.disabled(true)
+                        .accessibilityIdentifier("host.update.installing")
                 } else if let page = release?.downloadPage(for: update.installed) {
-                    Link("前往下载", destination: page).buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("host.update.downloadPage")
+                    if update.canInstallAutomatically, release?.installPackage(for: update.installed) != nil {
+                        Button(update.installError == nil ? "下载并更新" : "重试更新") { update.installUpdate() }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("host.update.install")
+                        if update.installError != nil {
+                            Link("前往下载", destination: page)
+                                .accessibilityIdentifier("host.update.downloadPage")
+                        }
+                    } else {
+                        Link("前往下载", destination: page).buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("host.update.downloadPage")
+                    }
                     Button("重新检查") { update.check() }
                         .accessibilityIdentifier("host.update.check")
                 } else {
@@ -55,7 +83,7 @@ package struct HostSoftwareUpdateView: View {
         .frame(maxWidth: .infinity)
         .accessibilityIdentifier("host.softwareUpdate")
         .onChange(of: update.report) { _, _ in showingNotes = false }
-        .onDisappear { update.cancel(); showingNotes = false }
+        .onDisappear { update.cancel(); update.cancelInstall(); showingNotes = false }
     }
 
     private var release: HostSoftwareRelease? {
@@ -65,6 +93,8 @@ package struct HostSoftwareUpdateView: View {
     }
     private var summary: String {
         if update.isChecking { return update.isCancelling ? "正在取消…" : "正在检查更新…" }
+        if let status = update.installStatus { return status }
+        if let error = update.installError { return error }
         if let message = update.message { return message }
         guard let report = update.report else { return "" }
         switch report {

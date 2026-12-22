@@ -348,5 +348,9 @@ struct SettingsWorkspaceView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .panelUnifiedOverlayScrollbar()
+        .onAppear {
+            softwareUpdate.prepareForQuit = { [weak store] in await store?.prepareForQuit() ?? true }
+            softwareUpdate.restoreAfterQuitFailed = { [weak store] in store?.cancelPreparedQuit() }
+        }
     }
 }
