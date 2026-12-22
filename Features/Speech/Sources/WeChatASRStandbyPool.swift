@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Network
 import UntitledCore
+import os
 
 enum WeChatSocketMessage: Sendable {
     case data(Data)
@@ -19,6 +20,15 @@ protocol WeChatASRTransport: AnyObject, Sendable {
     func performHTTP(_ request: URLRequest) async throws -> (Data, Int)
     func openWebSocket(_ request: URLRequest) async throws -> any WeChatWebSocketConnection
     func invalidate()
+    /// Switches from direct connections to the system proxy after a transport-level failure.
+    /// Returns true only when this call changed the route; fakes and already-switched transports return false.
+    func activateSystemProxyFallback() -> Bool
+    var isUsingSystemProxyFallback: Bool { get }
+}
+
+extension WeChatASRTransport {
+    func activateSystemProxyFallback() -> Bool { false }
+    var isUsingSystemProxyFallback: Bool { false }
 }
 
 private final class WeChatStrictDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -172,10 +182,17 @@ private final class URLSessionWeChatSocket: WeChatWebSocketConnection {
 }
 
 final class URLSessionWeChatTransport: WeChatASRTransport {
-    private let session: URLSession
+    private let directSession: URLSession
+    private let proxySession: URLSession
+    private let usesSystemProxy = OSAllocatedUnfairLock(initialState: false)
 
-    init() {
+    static func makeConfiguration(bypassSystemProxy: Bool) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
+        if bypassSystemProxy {
+            // WeType/WeChat is a pre-connect service; routing it through a local
+            // system proxy adds 3x-10x latency to every handshake and packet.
+            configuration.connectionProxyDictionary = [:]
+        }
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
@@ -183,10 +200,55 @@ final class URLSessionWeChatTransport: WeChatASRTransport {
         configuration.httpMaximumConnectionsPerHost = 4
         configuration.timeoutIntervalForRequest = 10
         configuration.timeoutIntervalForResource = TimeInterval(DoubaoASRLimits.maximumSeconds + 30)
-        self.session = URLSession(configuration: configuration, delegate: WeChatStrictDelegate(), delegateQueue: nil)
+        return configuration
     }
 
-    func performHTTP(_ request: URLRequest) async throws -> (Data, Int) {
+    init() {
+        self.directSession = URLSession(
+            configuration: Self.makeConfiguration(bypassSystemProxy: true),
+            delegate: WeChatStrictDelegate(),
+            delegateQueue: nil
+        )
+        self.proxySession = URLSession(
+            configuration: Self.makeConfiguration(bypassSystemProxy: false),
+            delegate: WeChatStrictDelegate(),
+            delegateQueue: nil
+        )
+    }
+
+    /// Test seam: lets URLProtocol stubs verify which route serves each request.
+    init(directSession: URLSession, proxySession: URLSession) {
+        self.directSession = directSession
+        self.proxySession = proxySession
+    }
+
+    private var isUsingSystemProxy: Bool {
+        usesSystemProxy.withLock { $0 }
+    }
+
+    var isUsingSystemProxyFallback: Bool { isUsingSystemProxy }
+
+    @discardableResult
+    func activateSystemProxyFallback() -> Bool {
+        usesSystemProxy.withLock { value in
+            guard !value else { return false }
+            value = true
+            return true
+        }
+    }
+
+    private static func isFallbackEligible(_ error: Error) -> Bool {
+        if error is CancellationError || Task.isCancelled { return false }
+        guard let urlError = error as? URLError else {
+            // URLSession can surface wrapped transport errors as NSError.
+            let nsError = error as NSError
+            guard nsError.domain == NSURLErrorDomain else { return false }
+            return nsError.code != NSURLErrorCancelled
+        }
+        return urlError.code != .cancelled
+    }
+
+    private func performHTTP(_ request: URLRequest, using session: URLSession) async throws -> (Data, Int) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw WeChatASRStandbyPool.serviceError
@@ -194,7 +256,22 @@ final class URLSessionWeChatTransport: WeChatASRTransport {
         return (data, http.statusCode)
     }
 
+    func performHTTP(_ request: URLRequest) async throws -> (Data, Int) {
+        if !isUsingSystemProxy {
+            do {
+                return try await performHTTP(request, using: directSession)
+            } catch {
+                guard Self.isFallbackEligible(error) else {
+                    throw error
+                }
+                activateSystemProxyFallback()
+            }
+        }
+        return try await performHTTP(request, using: proxySession)
+    }
+
     func openWebSocket(_ request: URLRequest) async throws -> any WeChatWebSocketConnection {
+        let session = isUsingSystemProxy ? proxySession : directSession
         let task = session.webSocketTask(with: request)
         task.maximumMessageSize = DoubaoASRLimits.messageBytes
         task.resume()
@@ -202,7 +279,8 @@ final class URLSessionWeChatTransport: WeChatASRTransport {
     }
 
     func invalidate() {
-        session.invalidateAndCancel()
+        directSession.invalidateAndCancel()
+        proxySession.invalidateAndCancel()
     }
 }
 
@@ -698,12 +776,39 @@ actor WeChatASRStandbyPool {
         using activeTransport: any WeChatASRTransport,
         onStandbyDisconnect: (@Sendable () -> Void)? = nil
     ) async throws -> WeChatNotifyChannel {
-        var wsRequest = URLRequest(url: URL(string: WeChatASRProtocol.wsURL)!, timeoutInterval: 8)
-        wsRequest.setValue(WeChatASRProtocol.wsSubprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        wsRequest.setValue(WeChatASRProtocol.wsUserAgent, forHTTPHeaderField: "User-Agent")
+        let usedProxyRoute = activeTransport.isUsingSystemProxyFallback
+        do {
+            return try await openNotifyChannelOnce(
+                credentials: credentials,
+                using: activeTransport,
+                onStandbyDisconnect: onStandbyDisconnect
+            )
+        } catch {
+            // A direct WebSocket handshake/ACK can fail on networks that route WSS through
+            // the system proxy. Retry once through that route before surfacing the error.
+            guard !Task.isCancelled,
+                  !(error is CancellationError),
+                  !(error is PluginError),
+                  !usedProxyRoute,
+                  activeTransport.activateSystemProxyFallback() || activeTransport.isUsingSystemProxyFallback else {
+                throw error
+            }
+            return try await openNotifyChannelOnce(
+                credentials: credentials,
+                using: activeTransport,
+                onStandbyDisconnect: onStandbyDisconnect
+            )
+        }
+    }
 
-        let socket = try await activeTransport.openWebSocket(wsRequest)
+    private func openNotifyChannelOnce(
+        credentials: WeChatBootstrapCredentials,
+        using activeTransport: any WeChatASRTransport,
+        onStandbyDisconnect: (@Sendable () -> Void)?
+    ) async throws -> WeChatNotifyChannel {
+        let wsRequest = WeChatASRProtocol.buildWebSocketRequest(timeout: 8)
         let openFrame = try WeChatASRProtocol.buildOpenNotifyWSFrame(credentials: credentials)
+        let socket = try await activeTransport.openWebSocket(wsRequest)
         let timeoutDuration = openNotifyTimeout
         let timeoutTask = Task {
             do {

@@ -32,6 +32,10 @@ enum WeChatASRProtocol {
     static let defaultPacketIntervalMs = 100
     static let minPacketIntervalMs = 30
     static let maxPacketIntervalMs = 240
+    static let minConcurrentUploads = 2
+    static let maxConcurrentUploads = 4
+    static let uploadMaxAttempts = 3
+    static let uploadRetryDelayMilliseconds = 80
     static let sessionCacheTTLSeconds: Double = 900.0
     static let standbyCredentialRefreshSeconds: Double = 720.0
     static let standbyPingIntervalSeconds: Double = 45.0
@@ -267,6 +271,13 @@ struct WeChatTranscriptState: Sendable {
 }
 
 extension WeChatASRProtocol {
+    static func buildWebSocketRequest(timeout: TimeInterval = 8) -> URLRequest {
+        var request = URLRequest(url: URL(string: wsURL)!, timeoutInterval: timeout)
+        request.setValue(wsSubprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        request.setValue(wsUserAgent, forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
     static func signedHeaders(
         body: Data,
         cmdID: String,

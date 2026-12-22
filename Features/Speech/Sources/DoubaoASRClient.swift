@@ -5,10 +5,16 @@ import UntitledCore
     var onTranscript: ((String) -> Void)? { get set }
     var onRecognitionProgress: (() -> Void)? { get set }
     var onFailure: ((Error) -> Void)? { get set }
+    /// Whether `send` can safely accept and buffer PCM while `start` is still in flight.
+    var acceptsAudioBeforeStartCompletes: Bool { get }
     func start() async throws
     func send(_ pcm: Data) async throws
     func finish() async throws -> String
     func cancel()
+}
+
+extension DictationSpeechSession {
+    var acceptsAudioBeforeStartCompletes: Bool { false }
 }
 
 /// ASREnded is the recognition barrier. SessionFinished acknowledges cleanup, not text.

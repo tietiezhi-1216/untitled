@@ -78,6 +78,10 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     }
 }
 
+@MainActor private final class DictationStartState {
+    var finished = false
+}
+
 @MainActor package final class DoubaoDictationController: ObservableObject {
     static let pluginID = "com.untitled.doubao-speech-input"
     let history: DictationHistory
@@ -301,51 +305,115 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
 
     private func run(id: UUID, session: any DictationSpeechSession, microphone: any DictationAudioSource) async {
         do {
-            try await session.start()
-            try Task.checkCancellation()
-            guard generation == id, phase == .connecting || phase == .finishing, isAllowed() else { throw CancellationError() }
-            noteRecognitionProgress()
-            let startup = try microphone.read()
-            refreshAudioDiagnostics(microphone)
-            microphone.setStreaming()
-            try await transmit(startup.pcm, session: session)
-            if phase == .connecting { phase = .listening }
-            while phase == .listening {
-                try Task.checkCancellation()
-                guard generation == id, isAllowed() else { throw CancellationError() }
-                let packet = try microphone.read()
-                refreshAudioDiagnostics(microphone)
-                try await transmit(packet.pcm, session: session)
-                if phase == .listening { try await Task.sleep(for: .milliseconds(50)) }
-            }
-            try Task.checkCancellation()
-            guard generation == id, phase == .finishing else { throw CancellationError() }
-            // stopRecording() synchronously joined the input callback; flush bounded tail once.
-            let tail = try microphone.read()
-            refreshAudioDiagnostics(microphone)
-            try await transmit(tail.pcm, session: session)
-            let final = try await session.finish()
-            try Task.checkCancellation()
-            guard generation == id, isAllowed() else { throw CancellationError() }
-            if final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if notice.isEmpty {
-                    notice = transcript.isEmpty ? (audioDiagnostics?.emptyResultReason ?? "本次没有识别到语音。") : "最终结果为空，已保留中间草稿；请核对后使用。"
-                }
+            if session.acceptsAudioBeforeStartCompletes {
+                try await runOverlappingStart(id: id, session: session, microphone: microphone)
             } else {
-                finalTextToWrite = final
-                disarmEscape()
-                display(final)
-                finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil
-                try await completeFinal(final, id: id)
-                return
+                try await session.start()
+                try Task.checkCancellation()
+                guard generation == id, phase == .connecting || phase == .finishing, isAllowed() else { throw CancellationError() }
+                try await streamAudioAndFinish(id: id, session: session, microphone: microphone, startupAlreadyRead: false)
             }
-            releaseResources()
         } catch {
             guard generation == id else { return }
             let message = error is CancellationError ? "听写已取消。" :
                 (error is HostPermissionError ? "权限已失效，听写已停止；请到宿主权限管理中处理。" : error.localizedDescription)
             failSession(error, message: message)
         }
+    }
+
+    private func runOverlappingStart(id: UUID, session: any DictationSpeechSession, microphone: any DictationAudioSource) async throws {
+        let startState = DictationStartState()
+        let startTask = Task { @MainActor () -> Result<Void, Error> in
+            defer { startState.finished = true }
+            do {
+                try await session.start()
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        defer {
+            if !startState.finished { startTask.cancel() }
+        }
+
+        var startupAlreadyRead = false
+        while !startState.finished && (phase == .connecting || phase == .listening) {
+            try Task.checkCancellation()
+            guard generation == id, isAllowed() else { throw CancellationError() }
+            let packet = try microphone.read()
+            refreshAudioDiagnostics(microphone)
+            if !startupAlreadyRead {
+                microphone.setStreaming()
+                startupAlreadyRead = true
+            }
+            do {
+                try await transmit(packet.pcm, session: session)
+            } catch {
+                let result = await startTask.value
+                if case .failure(let startError) = result { throw startError }
+                throw error
+            }
+            if startState.finished || (phase != .connecting && phase != .listening) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let result = await startTask.value
+        if case .failure(let error) = result { throw error }
+        try Task.checkCancellation()
+        guard generation == id, isAllowed() else { throw CancellationError() }
+        guard phase == .connecting || phase == .finishing else { throw CancellationError() }
+        if phase == .connecting { phase = .listening }
+        try await streamAudioAndFinish(id: id, session: session, microphone: microphone, startupAlreadyRead: startupAlreadyRead)
+    }
+
+    private func streamAudioAndFinish(
+        id: UUID,
+        session: any DictationSpeechSession,
+        microphone: any DictationAudioSource,
+        startupAlreadyRead: Bool
+    ) async throws {
+        try Task.checkCancellation()
+        guard generation == id, phase == .connecting || phase == .listening || phase == .finishing, isAllowed() else {
+            throw CancellationError()
+        }
+        noteRecognitionProgress()
+        if !startupAlreadyRead {
+            let startup = try microphone.read()
+            refreshAudioDiagnostics(microphone)
+            microphone.setStreaming()
+            try await transmit(startup.pcm, session: session)
+        }
+        if phase == .connecting { phase = .listening }
+        while phase == .listening {
+            try Task.checkCancellation()
+            guard generation == id, isAllowed() else { throw CancellationError() }
+            let packet = try microphone.read()
+            refreshAudioDiagnostics(microphone)
+            try await transmit(packet.pcm, session: session)
+            if phase == .listening { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        try Task.checkCancellation()
+        guard generation == id, phase == .finishing else { throw CancellationError() }
+        // stopRecording() synchronously joined the input callback; flush bounded tail once.
+        let tail = try microphone.read()
+        refreshAudioDiagnostics(microphone)
+        try await transmit(tail.pcm, session: session)
+        let final = try await session.finish()
+        try Task.checkCancellation()
+        guard generation == id, isAllowed() else { throw CancellationError() }
+        if final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if notice.isEmpty {
+                notice = transcript.isEmpty ? (audioDiagnostics?.emptyResultReason ?? "本次没有识别到语音。") : "最终结果为空，已保留中间草稿；请核对后使用。"
+            }
+        } else {
+            finalTextToWrite = final
+            disarmEscape()
+            display(final)
+            finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil
+            try await completeFinal(final, id: id)
+            return
+        }
+        releaseResources()
     }
 
     /// Network/connection loss before a final is the only case that keeps a recoverable draft.

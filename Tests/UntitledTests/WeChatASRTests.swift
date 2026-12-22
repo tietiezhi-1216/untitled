@@ -1,9 +1,10 @@
 import Foundation
+import os
 import Testing
 import UntitledCore
 @testable import UntitledFeatureSpeech
 
-struct WeChatASRTests {
+@Suite(.serialized) struct WeChatASRTests {
     @Test func secp128r1ECDHCommutesAndValidatesCurvePoints() throws {
         let alice = try WeChatSecp128r1.generateKeyPair()
         let bob = try WeChatSecp128r1.generateKeyPair()
@@ -620,6 +621,414 @@ struct WeChatASRTests {
         try await waitUntil { weakPool == nil && weakCoordinator == nil && weakClient == nil }
     }
 
+    private final class StubURLProtocolClientState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requests: [URLRequest] = []
+        private var mode: Mode = .response(status: 200, body: Data())
+
+        enum Mode {
+            case response(status: Int, body: Data)
+            case urlError(URLError.Code)
+        }
+
+        func reset(mode: Mode) {
+            lock.lock()
+            self.mode = mode
+            requests = []
+            lock.unlock()
+        }
+
+        func record(_ request: URLRequest) -> Mode {
+            lock.lock()
+            defer { lock.unlock() }
+            requests.append(request)
+            return mode
+        }
+
+        var requestCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return requests.count
+        }
+    }
+
+    private class StubURLProtocol: URLProtocol {
+        class var stubState: StubURLProtocolClientState { fatalError("abstract") }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let mode = type(of: self).stubState.record(request)
+            switch mode {
+            case .response(let status, let body):
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+            case .urlError(let code):
+                client?.urlProtocol(self, didFailWithError: URLError(code))
+            }
+        }
+
+        override func stopLoading() {}
+    }
+
+    private final class DirectStubURLProtocol: StubURLProtocol {
+        static let state = StubURLProtocolClientState()
+        override class var stubState: StubURLProtocolClientState { state }
+    }
+
+    private final class ProxyStubURLProtocol: StubURLProtocol {
+        static let state = StubURLProtocolClientState()
+        override class var stubState: StubURLProtocolClientState { state }
+    }
+
+    @Test func transportConfigurationsBypassSystemProxyForDirectRoute() {
+        let bypass = URLSessionWeChatTransport.makeConfiguration(bypassSystemProxy: true)
+        #expect(bypass.connectionProxyDictionary?.isEmpty == true)
+        #expect(bypass.httpShouldSetCookies == false && bypass.urlCache == nil)
+        let system = URLSessionWeChatTransport.makeConfiguration(bypassSystemProxy: false)
+        #expect(system.connectionProxyDictionary == nil)
+    }
+
+    @Test @MainActor func transportFallsBackToSystemProxyOnceOnTransportFailure() async throws {
+        DirectStubURLProtocol.state.reset(mode: .urlError(.networkConnectionLost))
+        ProxyStubURLProtocol.state.reset(mode: .response(status: 200, body: Data("proxy-ok".utf8)))
+
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.protocolClasses = [DirectStubURLProtocol.self]
+        let proxyConfig = URLSessionConfiguration.ephemeral
+        proxyConfig.protocolClasses = [ProxyStubURLProtocol.self]
+        let directSession = URLSession(configuration: directConfig)
+        let proxySession = URLSession(configuration: proxyConfig)
+        defer {
+            directSession.invalidateAndCancel()
+            proxySession.invalidateAndCancel()
+        }
+
+        let transport = URLSessionWeChatTransport(directSession: directSession, proxySession: proxySession)
+        let request = URLRequest(url: URL(string: "https://wetype.weixin.qq.com/api_v2")!)
+        let (data, status) = try await transport.performHTTP(request)
+        #expect(status == 200 && data == Data("proxy-ok".utf8))
+        #expect(transport.isUsingSystemProxyFallback)
+        #expect(DirectStubURLProtocol.state.requestCount == 1)
+        #expect(ProxyStubURLProtocol.state.requestCount == 1)
+
+        // Subsequent requests stay on the selected proxy route without touching direct again.
+        _ = try await transport.performHTTP(request)
+        #expect(DirectStubURLProtocol.state.requestCount == 1)
+        #expect(ProxyStubURLProtocol.state.requestCount == 2)
+    }
+
+    @Test @MainActor func transportDoesNotFallbackForCancellationOrAlreadySelectedRoute() async throws {
+        DirectStubURLProtocol.state.reset(mode: .urlError(.cancelled))
+        ProxyStubURLProtocol.state.reset(mode: .response(status: 200, body: Data()))
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.protocolClasses = [DirectStubURLProtocol.self]
+        let proxyConfig = URLSessionConfiguration.ephemeral
+        proxyConfig.protocolClasses = [ProxyStubURLProtocol.self]
+        let directSession = URLSession(configuration: directConfig)
+        let proxySession = URLSession(configuration: proxyConfig)
+        defer {
+            directSession.invalidateAndCancel()
+            proxySession.invalidateAndCancel()
+        }
+
+        let transport = URLSessionWeChatTransport(directSession: directSession, proxySession: proxySession)
+        let request = URLRequest(url: URL(string: "https://wetype.weixin.qq.com/api_v2")!)
+        await #expect(throws: URLError.self) { _ = try await transport.performHTTP(request) }
+        #expect(!transport.isUsingSystemProxyFallback)
+        #expect(DirectStubURLProtocol.state.requestCount == 1)
+        #expect(ProxyStubURLProtocol.state.requestCount == 0)
+
+        // Once switched, a proxy failure is surfaced as-is rather than retried direct.
+        proxySession.invalidateAndCancel()
+        DirectStubURLProtocol.state.reset(mode: .response(status: 200, body: Data()))
+        let proxyConfig2 = URLSessionConfiguration.ephemeral
+        proxyConfig2.protocolClasses = [ProxyStubURLProtocol.self]
+        let proxySession2 = URLSession(configuration: proxyConfig2)
+        defer { proxySession2.invalidateAndCancel() }
+        let switched = URLSessionWeChatTransport(directSession: directSession, proxySession: proxySession2)
+        #expect(switched.activateSystemProxyFallback())
+        #expect(!switched.activateSystemProxyFallback())
+        ProxyStubURLProtocol.state.reset(mode: .urlError(.cannotConnectToHost))
+        await #expect(throws: URLError.self) { _ = try await switched.performHTTP(request) }
+        #expect(DirectStubURLProtocol.state.requestCount == 0)
+        #expect(ProxyStubURLProtocol.state.requestCount == 1)
+    }
+
+    @Test @MainActor func openNotifyRetriesOnceThroughProxyOnlyForTransportFailures() async throws {
+        let credentials = WeChatBootstrapCredentials(
+            uin: 8848070726464666,
+            scene1AESKey: String(repeating: "A", count: 32),
+            scene2AESKey: String(repeating: "B", count: 32),
+            clockSkewMs: 0
+        )
+        let pool = WeChatASRStandbyPool(
+            makeTransport: { fatalError("transport should not be created") },
+            openNotifyTimeout: .seconds(1)
+        )
+
+        // Direct transport failure retries once through the proxy route and succeeds.
+        do {
+            let server = FakeWeChatServer()
+            await server.failNextOpenSockets(count: 1, failure: .network)
+            let transport = FakeWeChatTransport(id: UUID(), server: server)
+            let channel = try await pool.openNotifyChannel(credentials: credentials, using: transport)
+            #expect(await server.snapshot().openSocketAttempts == [false, true])
+            #expect(transport.activations == 1 && transport.isUsingSystemProxyFallback)
+            await channel.close()
+        }
+
+        // Plugin and cancellation errors are never retried.
+        for failure in [FakeWeChatServer.SocketFailure.plugin, .cancellation] {
+            let server = FakeWeChatServer()
+            await server.failNextOpenSockets(count: 1, failure: failure)
+            let transport = FakeWeChatTransport(id: UUID(), server: server)
+            await #expect(throws: Error.self) {
+                _ = try await pool.openNotifyChannel(credentials: credentials, using: transport)
+            }
+            #expect(await server.snapshot().openSocketAttempts == [false])
+            #expect(transport.activations == 0 && !transport.isUsingSystemProxyFallback)
+        }
+
+        // A transport already on the proxy route fails once without switching again.
+        do {
+            let server = FakeWeChatServer()
+            let transport = FakeWeChatTransport(id: UUID(), server: server)
+            #expect(transport.activateSystemProxyFallback())
+            await server.failNextOpenSockets(count: 1, failure: .network)
+            await #expect(throws: URLError.self) {
+                _ = try await pool.openNotifyChannel(credentials: credentials, using: transport)
+            }
+            #expect(await server.snapshot().openSocketAttempts == [true])
+            #expect(transport.activations == 1)
+        }
+    }
+
+    @Test @MainActor func freshSessionUploadsBufferedAudioDuringOpenNotifyHandshake() async throws {
+        let server = FakeWeChatServer()
+        await server.setOpenNotifyAckDelay(.milliseconds(350))
+        let pool = WeChatASRStandbyPool(
+            makeTransport: { server.makeTransport() },
+            openNotifyTimeout: .seconds(2)
+        )
+        defer { Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+        let client = WeChatASRClient(pool: pool)
+        defer { client.cancel() }
+
+        let startCompleted = OSAllocatedUnfairLock(initialState: false)
+        let startTask = Task { @MainActor in
+            try await client.start()
+            startCompleted.withLock { $0 = true }
+        }
+        let pcm = syntheticTonePCM(milliseconds: 240)
+        for offset in stride(from: 0, to: pcm.count, by: 3200) {
+            try await client.send(pcm.subdata(in: offset..<min(offset + 3200, pcm.count)))
+        }
+        try await waitUntil { await !server.snapshot().uploadAttempts.isEmpty }
+        #expect(!startCompleted.withLock { $0 })
+        try await startTask.value
+        let final = try await client.finish()
+        #expect(final == "周四开会。\n\n请带上报价单。")
+    }
+
+    @Test @MainActor func freshSessionUploadFailureDuringHandshakeSurfacesError() async throws {
+        let server = FakeWeChatServer()
+        await server.setOpenNotifyAckDelay(.milliseconds(250))
+        await server.setFailNextUploadURLErrors(WeChatASRProtocol.uploadMaxAttempts)
+        let pool = WeChatASRStandbyPool(
+            makeTransport: { server.makeTransport() },
+            openNotifyTimeout: .seconds(2)
+        )
+        defer { Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+        let client = WeChatASRClient(pool: pool)
+        defer { client.cancel() }
+
+        let startTask = Task { @MainActor in try await client.start() }
+        try await client.send(syntheticTonePCM(milliseconds: 120))
+        let outcome = await startTask.result
+        if case .success = outcome {
+            // A very fast upload could fail after start returns; the failure must still surface.
+            await #expect(throws: PluginError.self) { _ = try await client.finish() }
+        } else if case .failure(let error) = outcome {
+            #expect(error is PluginError)
+        }
+    }
+
+    @Test @MainActor func concurrentUploadWindowIsBoundedAndEndWaitsForDrain() async throws {
+        let server = FakeWeChatServer()
+        await server.setResponseIntervalMs(30)
+        await server.setUploadResponseDelay(.milliseconds(180))
+        let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+        let client = WeChatASRClient(pool: pool)
+        defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+        try await client.start()
+        let pcm = syntheticTonePCM(milliseconds: 600)
+        for offset in stride(from: 0, to: pcm.count, by: 1600) {
+            try await client.send(pcm.subdata(in: offset..<min(1600 + offset, pcm.count)))
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let final = try await client.finish()
+        #expect(final == "周四开会。\n\n请带上报价单。")
+        let snapshot = await server.snapshot()
+        #expect(snapshot.maxActiveUploads >= WeChatASRProtocol.minConcurrentUploads)
+        #expect(snapshot.maxActiveUploads <= WeChatASRProtocol.maxConcurrentUploads)
+        #expect(snapshot.isEndStartedWhileUploadActive == 0)
+        let endUploads = snapshot.uploadAttempts.filter { $0.isEnd && $0.sequence > 0 }
+        #expect(endUploads.count == 1)
+        let firstEndIndex = snapshot.uploadAttempts.firstIndex { $0.isEnd && $0.sequence > 0 }
+        let priorNonEnd = snapshot.uploadAttempts.prefix { !($0.isEnd && $0.sequence > 0) }
+        #expect(firstEndIndex == priorNonEnd.count)
+    }
+
+    @Test @MainActor func outOfOrderUploadResponsesNeverRegressStreamingDrafts() async throws {
+        let server = FakeWeChatServer()
+        await server.setResponseIntervalMs(40)
+        await server.setDistinctDraftsBySequence(true)
+        await server.setUploadResponseDelay(.milliseconds(60))
+        await server.holdUpload(sequence: 2)
+        let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+        let client = WeChatASRClient(pool: pool)
+        defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+        var drafts: [String] = []
+        client.onTranscript = { drafts.append($0) }
+        try await client.start()
+        let pcm = syntheticTonePCM(milliseconds: 80)
+        var deliveredLaterDraft = false
+        for _ in 0..<20 {
+            try await client.send(pcm)
+            try await Task.sleep(for: .milliseconds(60))
+            if drafts.contains("草稿3") {
+                deliveredLaterDraft = true
+                break
+            }
+        }
+        #expect(deliveredLaterDraft)
+        await server.releaseUpload(sequence: 2)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(drafts.contains("草稿3"))
+        #expect(!drafts.contains("草稿2"))
+        let final = try await client.finish()
+        #expect(final == "周四开会。\n\n请带上报价单。")
+    }
+
+    @Test @MainActor func uploadRetriesReuseTaskIDAndExhaustAfterThreeAttempts() async throws {
+        // Two transient failures then success: same request/taskID retried with backoff.
+        do {
+            let server = FakeWeChatServer()
+            await server.setFailNextUploadURLErrors(2)
+            let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+            let client = WeChatASRClient(pool: pool)
+            defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+            try await client.start()
+            try await client.send(syntheticTonePCM(milliseconds: 120))
+            let final = try await client.finish()
+            #expect(final == "周四开会。\n\n请带上报价单。")
+            let attempts = await server.snapshot().uploadAttempts.filter { !$0.isEnd && $0.sequence == 1 }
+            #expect(attempts.count == 3)
+            #expect(Set(attempts.map(\.taskID)).count == 1)
+            if attempts.count == 3 {
+                #expect(attempts[1].timestamp - attempts[0].timestamp >= 0.07)
+                #expect(attempts[2].timestamp - attempts[1].timestamp >= 0.14)
+            }
+        }
+
+        // Three consecutive transient failures surface a network error and stop retrying.
+        do {
+            let server = FakeWeChatServer()
+            await server.setFailNextUploadURLErrors(WeChatASRProtocol.uploadMaxAttempts)
+            let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+            let client = WeChatASRClient(pool: pool)
+            defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+            try await client.start()
+            try await client.send(syntheticTonePCM(milliseconds: 120))
+            await #expect(throws: PluginError.self) { _ = try await client.finish() }
+            let attempts = await server.snapshot().uploadAttempts.filter { !$0.isEnd && $0.sequence == 1 }
+            #expect(attempts.count == WeChatASRProtocol.uploadMaxAttempts)
+            #expect(Set(attempts.map(\.taskID)).count == 1)
+        }
+
+        // Cancellation is never retried.
+        do {
+            let server = FakeWeChatServer()
+            await server.setUploadFailureCode(.cancelled)
+            await server.setFailNextUploadURLErrors(1)
+            let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+            let client = WeChatASRClient(pool: pool)
+            defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+            try await client.start()
+            try await client.send(syntheticTonePCM(milliseconds: 120))
+            await #expect(throws: PluginError.self) { _ = try await client.finish() }
+            let attempts = await server.snapshot().uploadAttempts.filter { !$0.isEnd && $0.sequence == 1 }
+            #expect(attempts.count == 1)
+        }
+    }
+
+    @Test @MainActor func finishPollsImmediatelyAndToleratesTransientPollURLErrors() async throws {
+        // End upload produces one non-final revision; first poll must follow immediately
+        // even though the server advertises the maximum 240 ms packet interval.
+        do {
+            let server = FakeWeChatServer(finalAfterPolls: 1)
+            await server.setResponseIntervalMs(UInt64(WeChatASRProtocol.maxPacketIntervalMs))
+            let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+            let client = WeChatASRClient(pool: pool)
+            defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+            try await client.start()
+            try await client.send(syntheticTonePCM(milliseconds: 120))
+            let final = try await client.finish()
+            #expect(final == "周四开会。\n\n请带上报价单。")
+            let attempts = await server.snapshot().uploadAttempts
+            let endUpload = attempts.first { $0.isEnd && $0.sequence > 0 }
+            let firstPoll = attempts.first { $0.isEnd && $0.sequence == 0 }
+            #expect(endUpload != nil && firstPoll != nil)
+            if let endUpload, let firstPoll {
+                #expect(firstPoll.timestamp - endUpload.timestamp < 0.18)
+            }
+        }
+
+        // Three poll attempts fail with URLError; finish swallows that poll and retries later.
+        do {
+            let server = FakeWeChatServer(finalAfterPolls: 1)
+            await server.setFailNextEndPollURLErrors(WeChatASRProtocol.uploadMaxAttempts)
+            let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+            let client = WeChatASRClient(pool: pool)
+            defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+            try await client.start()
+            try await client.send(syntheticTonePCM(milliseconds: 120))
+            let final = try await client.finish()
+            #expect(final == "周四开会。\n\n请带上报价单。")
+            let polls = await server.snapshot().uploadAttempts.filter { $0.isEnd && $0.sequence == 0 }
+            #expect(polls.count == WeChatASRProtocol.uploadMaxAttempts + 1)
+        }
+    }
+
+    @Test @MainActor func repeatedNoProgressResponsesDoNotRefreshFinalizationDeadline() async throws {
+        let server = FakeWeChatServer(finalAfterPolls: 99)
+        await server.setVaryEndDraft(false)
+        let pool = WeChatASRStandbyPool(makeTransport: { server.makeTransport() })
+        let client = WeChatASRClient(pool: pool, finalizationIdleTimeout: .milliseconds(300))
+        defer { client.cancel(); Task { await pool.teardown(clearCredentials: true, disableFastWake: true) } }
+        try await client.start()
+        try await client.send(syntheticTonePCM(milliseconds: 120))
+        let started = ContinuousClock.now
+        do {
+            _ = try await client.finish()
+            Issue.record("Expected finalization timeout for repeated no-progress responses")
+        } catch {
+            #expect(error is PluginError)
+            #expect(error.localizedDescription.contains("无进展"))
+        }
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .seconds(2))
+    }
+
     // Opt in with a synthetic mono 16 kHz signed little-endian PCM file (no FreeASR needed).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_WECHAT_TEST_PCM"] != nil), .timeLimit(.minutes(3)))
     @MainActor func nativeWeChatStreamsAndReturnsPolishedText() async throws {
@@ -641,8 +1050,12 @@ struct WeChatASRTests {
                     updates += 1
                 }
             }
-            try await client.start()
-            let connectDuration = started.duration(to: clock.now)
+            // Match the controller: capture audio immediately while the network handshake
+            // proceeds, instead of waiting for start() before sending the first chunks.
+            let startTask = Task { @MainActor in
+                try await client.start()
+                return started.duration(to: clock.now)
+            }
             var nextSend = clock.now
             for offset in stride(from: 0, to: data.count, by: 3200) {
                 let end = min(offset + 3200, data.count)
@@ -652,6 +1065,12 @@ struct WeChatASRTests {
             }
             let liveUpdates = updates
             let stopped = clock.now
+            let connectDuration: Duration
+            do {
+                connectDuration = try await startTask.value
+            } catch {
+                throw error
+            }
             let final = try await client.finish()
             let latency = stopped.duration(to: clock.now)
             print("WeChat native live test (\(label)): connect=\(connectDuration), updates before stop=\(liveUpdates), first draft=\(String(describing: firstDraft)), stop to final=\(latency), finalUTF16=\(final.utf16.count)")
@@ -709,6 +1128,17 @@ struct WeChatASRTests {
     }
 
     private actor FakeWeChatServer {
+        struct UploadAttempt: Sendable {
+            let sequence: UInt64
+            let isEnd: Bool
+            let taskID: String
+            let timestamp: TimeInterval
+        }
+
+        enum SocketFailure: Sendable {
+            case network, plugin, cancellation
+        }
+
         struct Snapshot: Sendable {
             var transportsCreated = 0
             var transportsInvalidated = 0
@@ -716,6 +1146,11 @@ struct WeChatASRTests {
             var genUinCalls = 0
             var wsOpens = 0
             var wsCloses = 0
+            var openSocketAttempts: [Bool] = []
+            var activeUploads = 0
+            var maxActiveUploads = 0
+            var uploadAttempts: [UploadAttempt] = []
+            var isEndStartedWhileUploadActive = 0
         }
 
         private var stats = Snapshot()
@@ -731,6 +1166,17 @@ struct WeChatASRTests {
         private var genUinPaused = false
         private var genUinResumeWaiter: CheckedContinuation<Void, Never>?
         private var latestSocket: FakeWeChatSocket?
+        private var uploadResponseDelay: Duration = .zero
+        private var openNotifyAckDelay: Duration = .zero
+        private var responseIntervalMs: UInt64?
+        private var failUploadURLErrorsRemaining = 0
+        private var failEndPollURLErrorsRemaining = 0
+        private var heldUploadSequences: Set<UInt64> = []
+        private var varyEndDraft = true
+        private var distinctDraftsBySequence = false
+        private var openSocketFailuresRemaining = 0
+        private var openSocketFailure: SocketFailure = .network
+        private var uploadFailureCode: URLError.Code = .networkConnectionLost
 
         private var invalidatedTransportIDs: Set<UUID> = []
 
@@ -749,6 +1195,20 @@ struct WeChatASRTests {
         func failNextTimestamps(count: Int) { failTimestampRemaining = count }
         func pauseNextGenUin() { shouldPauseGenUin = true; genUinPaused = false }
         func isPausedAtGenUin() -> Bool { genUinPaused }
+        func setUploadResponseDelay(_ delay: Duration) { uploadResponseDelay = delay }
+        func setOpenNotifyAckDelay(_ delay: Duration) { openNotifyAckDelay = delay }
+        func setResponseIntervalMs(_ value: UInt64?) { responseIntervalMs = value }
+        func setFailNextUploadURLErrors(_ count: Int) { failUploadURLErrorsRemaining = count }
+        func setFailNextEndPollURLErrors(_ count: Int) { failEndPollURLErrorsRemaining = count }
+        func holdUpload(sequence: UInt64) { heldUploadSequences.insert(sequence) }
+        func releaseUpload(sequence: UInt64) { heldUploadSequences.remove(sequence) }
+        func setVaryEndDraft(_ value: Bool) { varyEndDraft = value }
+        func setDistinctDraftsBySequence(_ value: Bool) { distinctDraftsBySequence = value }
+        func setUploadFailureCode(_ code: URLError.Code) { uploadFailureCode = code }
+        func failNextOpenSockets(count: Int, failure: SocketFailure = .network) {
+            openSocketFailuresRemaining = count
+            openSocketFailure = failure
+        }
 
         func resumePausedGenUin() {
             shouldPauseGenUin = false
@@ -829,6 +1289,36 @@ struct WeChatASRTests {
                 let voiceID = innerFields.last(where: { $0.number == 2 })?.bytes.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 let seq = innerFields.last(where: { $0.number == 7 })?.varint ?? 1
                 let isEnd = (innerFields.last(where: { $0.number == 6 })?.varint ?? 0) > 0
+                let isPoll = isEnd && seq == 0
+                let taskID = request.value(forHTTPHeaderField: "kb-taskid") ?? ""
+                let timestamp = ProcessInfo.processInfo.systemUptime
+
+                stats.uploadAttempts.append(
+                    UploadAttempt(sequence: seq, isEnd: isEnd, taskID: taskID, timestamp: timestamp)
+                )
+                if isEnd && stats.activeUploads > 0 {
+                    stats.isEndStartedWhileUploadActive += 1
+                }
+                stats.activeUploads += 1
+                stats.maxActiveUploads = max(stats.maxActiveUploads, stats.activeUploads)
+                defer { stats.activeUploads -= 1 }
+
+                if !isPoll, failUploadURLErrorsRemaining > 0 {
+                    failUploadURLErrorsRemaining -= 1
+                    throw URLError(uploadFailureCode)
+                }
+                if isPoll, failEndPollURLErrorsRemaining > 0 {
+                    failEndPollURLErrorsRemaining -= 1
+                    throw URLError(.timedOut)
+                }
+                if !isPoll {
+                    while heldUploadSequences.contains(seq) {
+                        try await Task.sleep(for: .milliseconds(5))
+                    }
+                    if !isEnd, uploadResponseDelay > .zero {
+                        try await Task.sleep(for: uploadResponseDelay)
+                    }
+                }
 
                 if isEnd, seq > 0 {
                     lastEndSequence = seq
@@ -837,7 +1327,14 @@ struct WeChatASRTests {
                     endPolls += 1
                 }
                 let isFinal = isEnd && endPolls >= finalAfterPolls
-                let text = isFinal ? "周四开会请带上报价单" : (isEnd ? "周四开会，正在修订第 \(endPolls) 段" : "周四开会")
+                let text: String
+                if isFinal {
+                    text = "周四开会请带上报价单"
+                } else if isEnd {
+                    text = varyEndDraft ? "周四开会，正在修订第 \(endPolls) 段" : "周四开会"
+                } else {
+                    text = distinctDraftsBySequence ? "草稿\(seq)" : "周四开会"
+                }
                 let acknowledged = isEnd ? lastEndSequence : seq
                 let responseSequence = isEnd ? acknowledged + UInt64(endPolls) + 10 : seq
 
@@ -846,6 +1343,9 @@ struct WeChatASRTests {
                 respPB.append(WeChatProtobuf.encodeField(3, varint: responseSequence))
                 respPB.append(WeChatProtobuf.encodeField(4, string: text))
                 respPB.append(WeChatProtobuf.encodeField(14, varint: acknowledged))
+                if let responseIntervalMs {
+                    respPB.append(WeChatProtobuf.encodeField(6, varint: responseIntervalMs))
+                }
                 if isFinal {
                     respPB.append(WeChatProtobuf.encodeField(5, varint: 1))
                     respPB.append(WeChatProtobuf.encodeField(13, string: "周四开会，请带上报价单。"))
@@ -875,19 +1375,38 @@ struct WeChatASRTests {
             }
         }
 
-        func openSocket() -> FakeWeChatSocket {
+        func openSocket(proxy: Bool) throws -> FakeWeChatSocket {
+            stats.openSocketAttempts.append(proxy)
+            if openSocketFailuresRemaining > 0 {
+                openSocketFailuresRemaining -= 1
+                switch openSocketFailure {
+                case .network: throw URLError(.cannotConnectToHost)
+                case .plugin: throw PluginError.invalid("模拟握手失败")
+                case .cancellation: throw CancellationError()
+                }
+            }
             stats.wsOpens += 1
             let shouldReject = rejectOpenNotifyRemaining > 0
             if shouldReject { rejectOpenNotifyRemaining -= 1 }
-            let socket = FakeWeChatSocket(server: self, ackStatus: shouldReject ? 401 : 200)
+            let socket = FakeWeChatSocket(
+                server: self,
+                ackStatus: shouldReject ? 401 : 200,
+                ackDelay: openNotifyAckDelay
+            )
             latestSocket = socket
             return socket
         }
     }
 
     private final class FakeWeChatTransport: WeChatASRTransport {
+        private struct RouteState {
+            var proxyActive = false
+            var activations = 0
+        }
+
         private let id: UUID
         private let server: FakeWeChatServer
+        private let route = OSAllocatedUnfairLock(initialState: RouteState())
 
         init(id: UUID, server: FakeWeChatServer) {
             self.id = id
@@ -899,38 +1418,79 @@ struct WeChatASRTests {
         }
 
         func openWebSocket(_ request: URLRequest) async throws -> any WeChatWebSocketConnection {
-            await server.openSocket()
+            try await server.openSocket(proxy: isUsingSystemProxyFallback)
         }
 
         func invalidate() {
             Task { await server.recordTransportInvalidated(id: id) }
         }
+
+        @discardableResult
+        func activateSystemProxyFallback() -> Bool {
+            route.withLock { state in
+                guard !state.proxyActive else { return false }
+                state.proxyActive = true
+                state.activations += 1
+                return true
+            }
+        }
+
+        var isUsingSystemProxyFallback: Bool {
+            route.withLock(\.proxyActive)
+        }
+
+        var activations: Int { route.withLock(\.activations) }
     }
 
     private actor FakeWeChatSocketState {
         private let server: FakeWeChatServer
         private let ackStatus: UInt64
+        private let ackDelay: Duration
+        private var ackPending = false
+        private var pendingIncoming: [WeChatSocketMessage] = []
         private var queue: [Result<WeChatSocketMessage, Error>] = []
         private var waiter: CheckedContinuation<WeChatSocketMessage, Error>?
         private var closed = false
         private var closeRecorded = false
         private var pingContinuations: [CheckedContinuation<Void, Error>] = []
 
-        init(server: FakeWeChatServer, ackStatus: UInt64) {
+        init(server: FakeWeChatServer, ackStatus: UInt64, ackDelay: Duration = .zero) {
             self.server = server
             self.ackStatus = ackStatus
+            self.ackDelay = ackDelay
         }
 
-        func send(_ data: Data) throws {
+        func send(_ data: Data) async throws {
             guard !closed else { throw PluginError.invalid("socket closed") }
-            // Reply with WS ACK frame containing ackStatus.
+            // Reply with WS ACK frame containing ackStatus. Pushes arriving before the
+            // delayed ACK are queued behind it, matching server ordering.
             let http = WeChatProtobuf.encodeField(2, varint: ackStatus)
             let ack = WeChatProtobuf.encodeField(4, bytes: http)
+            if ackDelay > .zero {
+                ackPending = true
+                do {
+                    try await Task.sleep(for: ackDelay)
+                } catch {
+                    ackPending = false
+                    throw error
+                }
+                ackPending = false
+                guard !closed else { throw PluginError.invalid("socket closed") }
+                enqueue(.success(.data(ack)))
+                let deferred = pendingIncoming
+                pendingIncoming.removeAll()
+                for message in deferred { enqueue(.success(message)) }
+                return
+            }
             enqueue(.success(.data(ack)))
         }
 
         func enqueueIncoming(_ message: WeChatSocketMessage) {
             guard !closed else { return }
+            if ackPending {
+                pendingIncoming.append(message)
+                return
+            }
             enqueue(.success(message))
         }
 
@@ -994,8 +1554,8 @@ struct WeChatASRTests {
     private final class FakeWeChatSocket: WeChatWebSocketConnection {
         private let state: FakeWeChatSocketState
 
-        init(server: FakeWeChatServer, ackStatus: UInt64) {
-            self.state = FakeWeChatSocketState(server: server, ackStatus: ackStatus)
+        init(server: FakeWeChatServer, ackStatus: UInt64, ackDelay: Duration = .zero) {
+            self.state = FakeWeChatSocketState(server: server, ackStatus: ackStatus, ackDelay: ackDelay)
         }
 
         func send(_ data: Data) async throws { try await state.send(data) }
