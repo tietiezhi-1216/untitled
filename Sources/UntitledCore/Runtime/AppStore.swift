@@ -334,6 +334,15 @@ package final class AppStore: ObservableObject {
         return ready
     }
 
+    /// Restores shortcut ownership when an in-app update had to stop features for
+    /// quit preparation but could not launch its replacement helper.
+    package func cancelPreparedQuit() {
+        guard isPreparingForQuit else { return }
+        isPreparingForQuit = false
+        reloadHotKeys()
+        publishRuntimeEvent(.featuresChanged)
+    }
+
     // MARK: - Shortcuts & Routing
 
     package func matchesWindowShortcut(keyCode: UInt32, modifiers: UInt32, action: ActionKind, feature: FeatureID) -> Bool {

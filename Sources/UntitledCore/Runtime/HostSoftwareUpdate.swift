@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -22,6 +23,17 @@ enum HostUpdateArchitecture: String, Sendable {
     }
 }
 
+struct HostUpdateAsset: Equatable, Sendable {
+    let name: String
+    let url: URL
+    let size: Int64
+}
+
+struct HostUpdateInstallation: Equatable, Sendable {
+    let archive: HostUpdateAsset
+    let checksum: HostUpdateAsset
+}
+
 struct HostSoftwareRelease: Equatable, Sendable {
     let version: String
     let title: String
@@ -30,6 +42,14 @@ struct HostSoftwareRelease: Equatable, Sendable {
     let publishedAt: Date?
     let pageURL: URL
     let hasCompatibleArchive: Bool
+    let installation: HostUpdateInstallation?
+
+    init(version: String, title: String, notes: String, notesTruncated: Bool, publishedAt: Date?,
+         pageURL: URL, hasCompatibleArchive: Bool, installation: HostUpdateInstallation? = nil) {
+        self.version = version; self.title = title; self.notes = notes; self.notesTruncated = notesTruncated
+        self.publishedAt = publishedAt; self.pageURL = pageURL; self.hasCompatibleArchive = hasCompatibleArchive
+        self.installation = installation
+    }
 
     enum Comparison { case newer, current, ahead, unknown }
     func compare(to installed: HostInstalledVersion) -> Comparison {
@@ -39,6 +59,9 @@ struct HostSoftwareRelease: Equatable, Sendable {
     }
     func downloadPage(for installed: HostInstalledVersion) -> URL? {
         compare(to: installed) == .newer && hasCompatibleArchive ? pageURL : nil
+    }
+    func installPackage(for installed: HostInstalledVersion) -> HostUpdateInstallation? {
+        compare(to: installed) == .newer ? installation : nil
     }
 }
 
@@ -71,12 +94,15 @@ protocol HostUpdateChecking: Sendable {
     func check() async throws -> HostUpdateReport
 }
 
-/// Manual, metadata-only requests. No credentials, cookies, downloads, polling or installer.
+/// Manual metadata requests and on-demand update downloads. No credentials, cookies, polling or background work.
 struct HostUpdateClient: HostUpdateChecking {
     static let maximumBytes = 4 * 1024 * 1024
     private static let pageSize = 100
     private static let maximumPages = 20
     static let maximumNoteBytes = 16 * 1024
+    static let maximumArchiveBytes: Int64 = 300 * 1024 * 1024
+    static let maximumChecksumBytes: Int64 = 16 * 1024
+    static let checksumAssetName = "SHA256SUMS.txt"
     typealias Loader = @Sendable (URLRequest, Int) async throws -> HostUpdateHTTPResponse
     let repository: URL
     let architecture: HostUpdateArchitecture
@@ -152,13 +178,24 @@ struct HostUpdateClient: HostUpdateChecking {
         guard payload.assets.count <= 256 else { throw HostUpdateError.invalidRelease }
         let page = URL(string: "https://github.com/\(repoPath)/releases/tag/\(tag)")!
         guard payload.html_url == page else { throw HostUpdateError.invalidSource }
-        let compatible = payload.assets.contains { asset in
-            guard asset.state == "uploaded", asset.size > 0 else { return false }
-            let names = [architecture.rawValue, "universal"].flatMap { arch in
-                ["zip", "dmg"].map { "Untitled-macOS-\(arch)-\(tag).\($0)" }
-            }
-            return names.contains(asset.name) && asset.browser_download_url ==
-                URL(string: "https://github.com/\(repoPath)/releases/download/\(tag)/\(asset.name)")
+        let downloadPrefix = "https://github.com/\(repoPath)/releases/download/\(tag)/"
+        func matchingAsset(_ name: String, maximum: Int64? = nil) -> HostUpdateAsset? {
+            guard let asset = payload.assets.first(where: { $0.name == name }),
+                  asset.state == "uploaded", asset.size > 0,
+                  maximum.map({ asset.size <= $0 }) ?? true,
+                  asset.browser_download_url == URL(string: downloadPrefix + name) else { return nil }
+            return HostUpdateAsset(name: name, url: asset.browser_download_url, size: asset.size)
+        }
+        let archiveNames = [architecture.rawValue, "universal"].flatMap { arch in
+            ["zip", "dmg"].map { "Untitled-macOS-\(arch)-\(tag).\($0)" }
+        }
+        let compatibleArchive = archiveNames.first { matchingAsset($0) != nil }
+        let zipNames = [architecture.rawValue, "universal"].map { "Untitled-macOS-\($0)-\(tag).zip" }
+        var installation: HostUpdateInstallation?
+        if let archive = zipNames.lazy.compactMap({ matchingAsset($0, maximum: Self.maximumArchiveBytes) }).first,
+           let checksum = matchingAsset(Self.checksumAssetName, maximum: Self.maximumChecksumBytes),
+           archive.size <= Self.maximumArchiveBytes {
+            installation = HostUpdateInstallation(archive: archive, checksum: checksum)
         }
         let notes = payload.body ?? ""
         let truncated = notes.utf8.count > Self.maximumNoteBytes
@@ -169,7 +206,8 @@ struct HostUpdateClient: HostUpdateChecking {
             notesTruncated: truncated,
             publishedAt: payload.published_at,
             pageURL: page,
-            hasCompatibleArchive: compatible
+            hasCompatibleArchive: compatibleArchive != nil,
+            installation: installation
         )
         return Candidate(parsed: parsedVersion, release: release)
     }
@@ -180,6 +218,9 @@ struct HostUpdateClient: HostUpdateChecking {
         }
         if candidate.release.hasCompatibleArchive != existing.release.hasCompatibleArchive {
             return candidate.release.hasCompatibleArchive
+        }
+        if (candidate.release.installation != nil) != (existing.release.installation != nil) {
+            return candidate.release.installation != nil
         }
         return (candidate.release.publishedAt ?? .distantPast) > (existing.release.publishedAt ?? .distantPast)
     }
@@ -241,6 +282,17 @@ struct HostUpdateClient: HostUpdateChecking {
     }
 }
 
+enum HostUpdateInstallState: Equatable, Sendable {
+    case idle
+    case preparing(phase: HostUpdatePreparationProgress.Phase, fraction: Double?)
+    case installing
+
+    var isPreparing: Bool {
+        if case .preparing = self { return true }
+        return false
+    }
+}
+
 @MainActor package final class HostSoftwareUpdate: ObservableObject {
     let installed: HostInstalledVersion
     @Published private(set) var isChecking = false
@@ -248,23 +300,71 @@ struct HostUpdateClient: HostUpdateChecking {
     @Published private(set) var report: HostUpdateReport?
     @Published private(set) var message: String?
     @Published private(set) var checkedAt: Date?
+    @Published private(set) var installState: HostUpdateInstallState = .idle
+    @Published private(set) var installError: String?
+    @Published private(set) var isCancellingInstall = false
+    package var prepareForQuit: @MainActor () async -> Bool = { true }
+    package var restoreAfterQuitFailed: @MainActor () -> Void = {}
+    package var terminateApplication: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
     private let client: any HostUpdateChecking
+    private let preparer: any HostUpdatePreparing
+    private let installer: any HostUpdateInstalling
+    private let installAvailability: HostUpdateInstallAvailability
     private var task: Task<Void, Never>?
+    private var installTask: Task<Void, Never>?
     private var generation: UInt64 = 0
 
     package convenience init() {
         self.init(installed: .current, client: HostUpdateClient())
     }
 
-    init(installed: HostInstalledVersion = .current, client: any HostUpdateChecking = HostUpdateClient()) {
-        self.installed = installed; self.client = client
+    init(installed: HostInstalledVersion = .current,
+         client: any HostUpdateChecking = HostUpdateClient(),
+         preparer: any HostUpdatePreparing = HostUpdatePreparer(),
+         installer: any HostUpdateInstalling = HostUpdateInstaller(),
+         installAvailability: HostUpdateInstallAvailability? = nil) {
+        self.installed = installed
+        self.client = client
+        self.preparer = preparer
+        self.installer = installer
+        self.installAvailability = installAvailability ?? .current()
     }
-    deinit { task?.cancel() }
+    deinit {
+        task?.cancel()
+        installTask?.cancel()
+    }
+
+    var canInstallAutomatically: Bool { installAvailability.context != nil }
+    var installUnavailableReason: String? { installAvailability.unavailableReason }
+    var isPreparingUpdate: Bool { installState.isPreparing }
+    var isInstallingUpdate: Bool { installState == .installing }
+    var installFraction: Double? {
+        guard case .preparing(let phase, let fraction) = installState, phase == .archive else { return nil }
+        return fraction
+    }
+    var installStatus: String? {
+        switch installState {
+        case .idle: return nil
+        case .preparing(let phase, let fraction):
+            if isCancellingInstall { return "正在取消更新…" }
+            switch phase {
+            case .checksum: return "正在获取校验信息…"
+            case .archive:
+                if let fraction { return "正在下载更新… \(Int((fraction * 100).rounded()))%" }
+                return "正在下载更新…"
+            case .verifying: return "正在校验安装包…"
+            case .extracting: return "正在解压更新…"
+            case .validating: return "正在验证签名…"
+            }
+        case .installing: return "正在安装并重启…"
+        }
+    }
+
     func check() {
-        guard task == nil else { return }
+        guard task == nil, installTask == nil, installState == .idle else { return }
         generation &+= 1
         let expected = generation, client = client
-        isChecking = true; isCancelling = false; message = nil
+        isChecking = true; isCancelling = false; message = nil; installError = nil
         task = Task { @MainActor [weak self] in
             do {
                 let report = try await client.check()
@@ -284,5 +384,98 @@ struct HostUpdateClient: HostUpdateChecking {
         // Keep ownership until cancellation actually drains; repeated cancel/retry
         // must not accumulate old requests while a service is slow to finish.
         isCancelling = true; task.cancel()
+    }
+
+    func installUpdate() {
+        guard task == nil, installTask == nil, installState == .idle,
+              let release = installableRelease,
+              let installation = release.installPackage(for: installed),
+              let context = installAvailability.context else { return }
+        generation &+= 1
+        let expected = generation, preparer = preparer, installer = installer
+        let progressBox = HostSoftwareUpdateWeakBox(self)
+        installError = nil; isCancellingInstall = false
+        installState = .preparing(phase: .checksum, fraction: nil)
+        installTask = Task { @MainActor [weak self] in
+            var prepared: HostPreparedUpdate?
+            var staging: HostUpdateInstallStaging?
+            var preparedForQuit = false
+            do {
+                let result = try await preparer.prepare(
+                    installation, version: release.version, context: context
+                ) { progress in
+                    Task { @MainActor in
+                        progressBox.value?.applyInstallProgress(progress, generation: expected)
+                    }
+                }
+                try Task.checkCancellation()
+                prepared = result
+                guard let self, self.generation == expected else {
+                    await preparer.discard(result)
+                    return
+                }
+                staging = try await installer.stage(result, context: context)
+                try Task.checkCancellation()
+                guard self.generation == expected else {
+                    if let staging { await installer.cancel(staging) }
+                    await preparer.discard(result)
+                    return
+                }
+                self.installState = .installing
+                let ready = await self.prepareForQuit()
+                preparedForQuit = ready
+                try Task.checkCancellation()
+                guard ready else { throw HostUpdateInstallError.quitBlocked }
+                if let staging {
+                    try await installer.launch(staging, context: context)
+                }
+                guard self.generation == expected else { return }
+                self.installTask = nil
+                self.terminateApplication()
+            } catch {
+                if let staging { await installer.cancel(staging) }
+                if let prepared { await preparer.discard(prepared) }
+                if preparedForQuit { self?.restoreAfterQuitFailed() }
+                guard let self, self.generation == expected else { return }
+                self.installTask = nil
+                self.isCancellingInstall = false
+                self.installState = .idle
+                if Task.isCancelled || error is CancellationError { return }
+                self.installError = Self.installDescription(error)
+            }
+        }
+    }
+    func cancelInstall() {
+        guard let installTask, installState.isPreparing else { return }
+        isCancellingInstall = true
+        installTask.cancel()
+    }
+
+    private func applyInstallProgress(_ progress: HostUpdatePreparationProgress, generation expected: UInt64) {
+        guard generation == expected, installState.isPreparing, !isCancellingInstall else { return }
+        installState = .preparing(phase: progress.phase, fraction: progress.fraction)
+    }
+
+    private var installableRelease: HostSoftwareRelease? {
+        guard task == nil, !isChecking, message == nil, let report else { return nil }
+        guard case .release(let release) = report else { return nil }
+        return release
+    }
+    private static func installDescription(_ error: Error) -> String {
+        if let error = error as? HostUpdateInstallError {
+            return error.errorDescription ?? "更新失败，请重试；也可前往发布页手动下载。"
+        }
+        if let error = error as? HostUpdateError {
+            return error.errorDescription ?? "更新失败，请重试；也可前往发布页手动下载。"
+        }
+        return "更新失败，请重试；也可前往发布页手动下载。"
+    }
+}
+
+private final class HostSoftwareUpdateWeakBox: @unchecked Sendable {
+    weak var value: HostSoftwareUpdate?
+
+    init(_ value: HostSoftwareUpdate) {
+        self.value = value
     }
 }
