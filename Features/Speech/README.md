@@ -1,6 +1,6 @@
 # 语音输入
 
-v1.4.1，macOS 14+、Untitled **0.17.0+** 的原生语音听写插件。豆包和微信两种识别服务均由插件内置原生 Swift 直连，无需额外本地服务或外部依赖。
+v1.4.1，macOS 14+、Untitled **0.24.0+** 的原生语音听写插件。豆包、豆包输入法和微信三种识别服务均由插件内置原生 Swift 直连，无需额外本地服务或外部依赖。
 
 ## 使用
 
@@ -43,10 +43,20 @@ Untitled **0.13.47** 起，听写连接、录音或等待定稿时可直接按 *
 
 ## 实时识别与最终整理
 
-在「语音输入设置 → 听写 → 识别服务」选择「豆包」或「微信」。原有设置默认使用豆包，切换后从下次听写起生效。一次录音只使用所选服务。
+在「语音输入设置 → 听写 → 识别服务」选择「豆包」「豆包输入法」或「微信」。原有设置默认使用豆包，切换后从下次听写起生效。一次录音只使用所选服务。
 
 - **微信**由插件内置的原生 Swift 实现直接连接微信输入法语音接口：通过系统 `AudioToolbox` 实时编码为 16 kHz / 20 ms Opus 帧并上传，在停录后等待服务端确认与润色定稿（优先采用段落整理后的结果）。面板、历史、剪贴板以及支持多行的文本框保留定稿中的换行。无需启动 FreeASR 或额外本地服务。
 - **豆包**沿用原有 Swift 实现，包括网页游客初始化、VoiceGenie WebSocket 与 protobuf 消息。停录后由豆包做识别定稿、标点及数字规范化。
+- **豆包输入法**是独立于网页版的原生直连实现，基于官方安卓豆包输入法 1.5.11 的 FrontierX WebSocket 协议：每次听写匿名获取短期令牌，建立 `wss://frontierx-audio-ime.doubao.com/api/v1/ws` 连接，按 `StartTask → StartSession → TaskRequest* → FinishSession → FinishTask` 发送 16 kHz / 单声道 / PCM16 原始音频并接收 protobuf 响应。停录后等待服务端最终稿（`is_interim=false`）与 `SessionFinished` 再提交，流式中间稿只更新草稿。匿名令牌仅放内存、提前 5 分钟刷新，不读取账号、输入法数据或安卓设备。详细协议见下文。
+
+### 豆包输入法直连协议
+
+- 官方安卓包静态研究确认使用独立于网页 VoiceGenie 的 `ASR` 命名空间和 protobuf 消息：请求字段为 token（1）、appkey（2）、namespace（3）、event（5）、payload（6）、音频 bytes（7）、task_id（8）、seq_id（9）；响应解析 task_id、message_id、namespace、event、status_code、status_text、payload，忽略未知字段与 log_id。
+- 连接前通过 `https://ime.oceancloudapi.com/api/v1/user/get_config` 匿名获取短期 `sami_token`（请求体 `sami_app_key=OrnqKvSSrs`，AppKey 为官方 APK 中公开的应用标识，不是账号凭据）；仅缓存于内存，使用前若距 JWT `exp` 不足 5 分钟会刷新；服务端鉴权拒绝时清理缓存（下次听写重新获取），不写磁盘、不打印令牌。
+- 握手头为 `proto-version: v2`、`sdk-version: 2`、`x-tt-e-k: <每次会话随机 16 位数字匿名标识>`；不使用 Cookie、微信或豆包账号登录态。
+- `StartTask`/`StartSession` 的 payload 为 JSON 对象 `{}`；`TaskRequest` 的 payload 同样为 `{}`，音频放在 protobuf 字段 7，按控制器每次 `send`（最多 3200 字节 PCM16）递增 seq_id（字段 9，从 0 开始），单条消息不超过 256 KiB。
+- 服务端响应中无 event 的帧携带 `results` JSON；只用第一条整段展示结果，不追加明细行。`is_interim=false` 的最终稿才作为权威定稿；`FinishSession` 后可能先收到多版中间/非流式修订，最后收到 `SessionFinished`，随后发送 `FinishTask` 清理连接。若最终稿已到但连接在 `SessionFinished` 前断开，仍返回已经确认的最终稿；15 秒无进展看门狗与面板 18 秒定稿等待共同兜底。
+- 与非官方网页接口一样，该端点来自客户端静态分析而非公开开放平台，服务端字段、限额和可用性可能变化；失败不会自动重传录音或静默切换身份。
 
 ### 豆包定稿协议
 
@@ -83,9 +93,10 @@ Untitled **0.13.47** 起，听写连接、录音或等待定稿时可直接按 *
 默认仅在显式听写时访问所选服务的地址；若在「语音输入设置 → 听写」为微信显式开启「快速唤醒（后台预热保活）」（默认关闭），会在启用语音输入且选中微信时于后台静默维护 1 组内存匿名会话与 1 条待命推送 WebSocket，不开启麦克风、不申请权限、不读取账号或写入磁盘。
 
 - 豆包访问 `https://www.doubao.com/chat/` 获取临时游客设备标识，并用 `wss://frontier-audio-web-ws.doubao.com/api/v2/sami/voicegenie` 发送音频、接收转写。
+- 豆包输入法访问 `https://ime.oceancloudapi.com/api/v1/user/get_config` 匿名获取短期令牌，并用 `wss://frontierx-audio-ime.doubao.com/api/v1/ws` 发送 PCM16 音频、接收识别与定稿；匿名令牌仅在内存缓存到过期前，随机匿名设备标识不落盘，不使用账号、Cookie 或输入法数据。
 - 微信直连 `https://wetype.weixin.qq.com`（匿名临时设备握手、时间戳校准与加密语音分段上传）和 `wss://wetype.weixin.qq.com/`（接收识别与润色推送），使用系统默认 TLS 校验，不读取微信桌面客户端或浏览器账号状态。
 
-不读取 Chrome / Safari / Edge 登录资料，不保存或转发首页 Cookie，不把个人设备标识或音频内容写入源码、日志或磁盘；WebSocket 不携带账号登录凭据。公开网页与匿名设备会话仅在内存中临时维护，微信会话凭据做 900 秒内存缓存并在取消或正常结束后保留（仅在服务端拒绝或显式清理时失效），切换服务、系统休眠、停用、卸载或退出时立即释放连接池、待命通道与后台任务。本版没有密钥设置。
+不读取 Chrome / Safari / Edge 登录资料，不保存或转发首页 Cookie，不把个人设备标识或音频内容写入源码、日志或磁盘；WebSocket 不携带账号登录凭据。公开网页与匿名设备会话仅在内存中临时维护，微信会话凭据做 900 秒内存缓存并在取消或正常结束后保留（仅在服务端拒绝或显式清理时失效），豆包输入法匿名令牌仅内存缓存到 JWT 过期前并提前 5 分钟刷新；切换服务、停用、卸载或退出时清空缓存，取消与结束释放全部会话、连接与后台任务。本版没有用户密钥设置；源码中的 AppKey 仅为官方 APK 公开客户端标识。
 
 不保存录音、输入框原文或中间草稿，也不把识别文字写入日志。只将一次成功定稿的文字、记录 ID 和时间保存在本机；上屏失败但已定稿的文字仍可复制。没有定稿或在定稿前取消的会话不产生历史。只有无法确认直接插入的定稿或手动复制才写剪贴板。自动复制仅写本机的完整纯文本，标记为自动生成，不读取或保存之前的剪贴板内容，不模拟 ⌘V。若剪贴板也失败，仍可在面板手动复制。
 
@@ -99,7 +110,8 @@ Untitled **0.13.47** 起，听写连接、录音或等待定稿时可直接按 *
 - 默认每次 **180 秒**，可选择 30 / 60 / 180 / 300 秒；到达上限自动结束录音并请求定稿。
 - AudioQueue 使用 3 个 20 ms 输入缓冲区，回调只向锁保护邮箱写 PCM 和音量，不在回调里联网或创建 Task。
 - 连接期间暂存最多 **320,000 字节（10 秒 PCM）**，就绪后按 100 ms 分片清空，并把发送邮箱收紧到 **64,000 字节（2 秒 PCM）**。超预算会停止并报错，不无限排队，也不静默丢音频；不为整场会话保留录音，不写录音文件。
-- 首页最多 **2 MiB**，单条消息最多 **256 KiB**，听写文字最多 **32,768 UTF-16 单元**；仅保留 64 个近期消息 ID 去重。豆包的连接和发送操作有 15 秒看门狗。停录后按连续无进展时间判断超时：豆包定稿阶段最多等待 15 秒无进展，听写面板的收尾等待最多 18 秒无进展（含尾音频发送）。新转写、尾包发送或定稿阶段推进会刷新等待时间。持续无进展超时后，已有文字留作可复制草稿。已取得定稿后，输入框确认另计最多 4 秒。
+- 首页最多 **2 MiB**，单条消息最多 **256 KiB**，听写文字最多 **32,768 UTF-16 单元**；仅保留 64 个近期消息 ID 去重。豆包与豆包输入法的连接和发送操作各有 15 秒看门狗。停录后按连续无进展时间判断超时：定稿阶段最多等待 15 秒无进展，听写面板的收尾等待最多 18 秒无进展（含尾音频发送）。新转写、尾包发送或定稿阶段推进会刷新等待时间。持续无进展超时后，已有文字留作可复制草稿。已取得定稿后，输入框确认另计最多 4 秒。
+- 豆包输入法每次听写只在内存维护 1 个匿名令牌 HTTP 请求、1 条 WebSocket、最多 1 个在途消息与 1 个 15 秒看门狗；无待命连接、无后台预热、无空闲定时器、无音频/令牌落盘。音频沿用现有 PCM 队列上限，按控制器读取步进分片，单条 TaskRequest 音频最多 3200 字节（100 ms PCM16）；响应仅保留当前整段文字和 64 个消息 ID。停用、取消、完成、超时和退出清空内存令牌缓存与连接。Debug 真实网络合成样本（3.17 秒中文，未用真实麦克风/账号）验证：8 次非空流式更新、最终 16 个 UTF-16 单元，测试总耗时 3.88 秒；完整宿主 Release 空闲/峰值 CPU、内存、功耗及多轮回收趋势尚未实测。
 - 微信复用相同的音频队列、单条消息 **256 KiB** / 文本 **32,768 UTF-16** 上限和 **18 秒** 定稿无进展超时。重复回包与空查询回执不刷新等待时间。整个微信链路最多持有 2 个无 Cookie、无磁盘缓存的共享临时 `URLSession`（默认直连并显式设置空代理字典，另一个保留系统代理路径用于传输失败后一次性回退；每个 `httpMaximumConnectionsPerHost = 4`）和 1 组 900 秒有效期的内存匿名凭据（取消与正常结束均保留，避免误触退回冷启动；服务端拒绝时自动回退重新握手）。HTTP 或 `openNotify` WebSocket 传输失败时只切换到系统代理路径重试一次，取消、服务端拒绝和非传输错误不重试，切换后不再来回切换。每次听写创建 1 个系统 `AudioToolbox` Opus 编码器、1 条推送 WebSocket 与加密 HTTP 上传；编码、Snappy、AES、握手与网络读写全部运行在独立的后台 actor 上（不占用 UI 主线程）。全新会话在 `openNotify` ACK 尚未返回时即可开始上传缓冲音频；豆包与既有热启动 / 快速唤醒等待语义保持不变。上传按平滑 RTT 与服务器包间隔维持 **2–4** 个有界并发在途请求，尾包先等待全部在途请求完成再发出；可重试的 `URLTransport` 网络错误固定同一 taskID / 请求最多尝试 3 次（退避 80 / 160 ms），乱序回包按 `(endReqSeq, seq)` 只接受更新内容，不倒退已显示草稿。停录后立即发起首次定稿查询；轮询期间的瞬时 `URLError` 不终止会话，推送通道仍可交付定稿，持续无进展的重复回包仍按 18 秒截止。
 - 当未开启「快速唤醒（后台预热保活）」时：空闲状态有 **0 个后台任务、0 个定时器、0 个待命 WebSocket、0 个网络监听**。
 - 当显式开启「快速唤醒（后台预热保活）」且选中微信时：最多额外维持 **1 条待命 `openNotify` WebSocket**、**1 个低频维护任务**（每 45 秒发送一次 WebSocket Ping 保活，10 分钟主动轮换连接，12 分钟提前续期凭据；断网或快速断连时按 `5 / 15 / 30 / 60 / 120` 秒有界指数退避，绝不空转）以及事件驱动的 `NWPathMonitor` 与系统休眠/唤醒监听；若与启动预热重叠则单飞复用同一次握手，若待命连接半开失效则自动无缝重连一次。关闭开关、切回豆包、系统休眠、停用、卸载或退出时立即取消全部任务、停止监听并销毁连接池。
@@ -227,12 +239,12 @@ python3 scripts/package-plugins.py --tag v0.13.51 --plugin doubao-speech-input \
   --output dist/plugins/doubao-speech-input
 ```
 
-CLI 的 TestingMacros 兼容命令见 [开发说明](../../docs/DEVELOPMENT.md)。真实网络测试默认跳过；仅在明确要把专门合成的 16 kHz / 单声道 / PCM16 WAV 发给豆包时设置 `UNTITLED_DOUBAO_LIVE_TEST=1` 与 `UNTITLED_DOUBAO_SYNTHETIC_WAV`，运行 `--filter nativeTwoPassLiveWithExplicitSyntheticAudio`。不得把个人录音放入测试夹具或公开日志。
+CLI 的 TestingMacros 兼容命令见 [开发说明](../../docs/DEVELOPMENT.md)。真实网络测试默认跳过；仅在明确要把专门合成的 16 kHz / 单声道 / PCM16 WAV 发给豆包时设置 `UNTITLED_DOUBAO_LIVE_TEST=1` 与 `UNTITLED_DOUBAO_SYNTHETIC_WAV`，运行 `--filter nativeTwoPassLiveWithExplicitSyntheticAudio`。要验证豆包输入法原生链路时设置 `UNTITLED_DOUBAO_IME_LIVE_TEST=1` 与 `UNTITLED_DOUBAO_IME_SYNTHETIC_WAV`，运行 `--filter nativeDoubaoIMELiveWithExplicitSyntheticAudio`（合成样本句包含「测试」或数字 3）；离线回归为 `--filter DoubaoIMEASRTests`。不得把个人录音放入测试夹具或公开日志。
 
 ZIP 只包含 `manifest.json`、`README.md` 和 `LICENSE`；**不能给旧宿主安装原生代码**。本插件随宿主编译，Swift Package 与 Xcode target 均需收录 `Plugins/doubao-speech-input/Sources/`。
 
 ## 协议参考与许可
 
-协议研究参考 [kuxiaowo/wechat-asr-bridge](https://github.com/kuxiaowo/wechat-asr-bridge)（Copyright 2026 kuxiaowo，MIT）及豆包正常公开网页前端中的 `s2-memory-summary-voice` / `async-input-engine-infra` 双通道配置。本实现按协议自行编写 Swift，未捆绑 Python、Frida、厂商前端脚本或客户端二进制；不与腾讯或字节跳动关联。
+协议研究参考 [kuxiaowo/wechat-asr-bridge](https://github.com/kuxiaowo/wechat-asr-bridge)（Copyright 2026 kuxiaowo，MIT）及豆包正常公开网页前端中的 `s2-memory-summary-voice` / `async-input-engine-infra` 双通道配置。豆包输入法直连协议来自官方安卓包 V1.5.11（versionCode `100511012`）的静态协议分析，未捆绑 APK、原生库、Android 运行时、Python 桥接、Frida 或厂商二进制，也未读取任何个人账号、Cookie、令牌或真实录音。本实现按协议自行编写 Swift，不与腾讯或字节跳动关联。
 
 本插件代码沿用宿主 MIT 许可证。共享与 fork 需保留许可和来源，独立分发时换用自己的插件 ID。

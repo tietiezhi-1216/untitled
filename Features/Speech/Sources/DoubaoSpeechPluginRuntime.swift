@@ -105,6 +105,7 @@ extension ActionKind {
             _controller?.teardownWeChatStandby()
             WeChatASRStandbyCoordinator.shared.teardown(clearCredentials: true)
             WeChatASRSessionCache.shared.clear()
+            DoubaoIMETokenStore.shared.clear()
         }
     }
 
@@ -113,6 +114,7 @@ extension ActionKind {
         _controller?.teardownWeChatStandby()
         await WeChatASRStandbyCoordinator.shared.teardownAndWait(clearCredentials: true)
         WeChatASRSessionCache.shared.clear()
+        DoubaoIMETokenStore.shared.clear()
         if let history = _controller?.history {
             await history.finishPendingIO()
         }
