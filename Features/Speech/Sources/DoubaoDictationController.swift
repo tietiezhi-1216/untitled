@@ -3,11 +3,12 @@ import UntitledCore
 import Foundation
 
 enum DictationProvider: String, CaseIterable, Codable, Sendable {
-    case doubao, wechat
+    case doubao, doubaoIME, wechat
 
     var title: String {
         switch self {
         case .doubao: "豆包"
+        case .doubaoIME: "豆包输入法"
         case .wechat: "微信"
         }
     }
@@ -15,6 +16,7 @@ enum DictationProvider: String, CaseIterable, Codable, Sendable {
     @MainActor func makeSession() -> any DictationSpeechSession {
         switch self {
         case .doubao: DoubaoASRClient()
+        case .doubaoIME: DoubaoIMEASRClient()
         case .wechat: WeChatASRClient()
         }
     }
@@ -180,6 +182,9 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         if let preferencesURL {
             try FileManager.default.createDirectory(at: preferencesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(value).write(to: preferencesURL, options: .atomic)
+        }
+        if preferences.provider == .doubaoIME && value.provider != .doubaoIME {
+            DoubaoIMETokenStore.shared.clear()
         }
         if preferences.provider == .wechat && value.provider != .wechat {
             WeChatASRSessionCache.shared.clear()

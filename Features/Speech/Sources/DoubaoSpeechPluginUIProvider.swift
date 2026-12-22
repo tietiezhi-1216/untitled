@@ -215,7 +215,10 @@ private struct DoubaoDictationPreferencesView: View {
                         Text(provider.title).tag(provider)
                     }
                 }
-                if controller.preferences.provider == .wechat {
+                if controller.preferences.provider == .doubaoIME {
+                    Text("豆包输入法由插件内置原生直连：每次听写匿名获取短期令牌并建立语音 WebSocket，发送 16 kHz 单声道 PCM16，停录后等待服务端定稿与标点。不读取豆包账号、输入法数据或本机其他内容。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if controller.preferences.provider == .wechat {
                     Text("微信支持停录后润色与分段，由插件内置直连，无需额外本地服务。")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle(isOn: Binding(get: { controller.preferences.wechatFastWake }, set: { value in
