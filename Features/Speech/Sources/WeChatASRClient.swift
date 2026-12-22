@@ -16,7 +16,7 @@ private actor WeChatASRWorker {
     private var credentialsInvalidated = false
     private var transportFailed = false
 
-    private var connectTask: Task<(WeChatBootstrapCredentials, WeChatNotifyChannel, Bool), Error>?
+    private var connectTask: Task<(WeChatBootstrapCredentials, WeChatNotifyChannel, Bool, Bool), Error>?
     private var reconnectTask: Task<Void, Never>?
     private var uploader: Task<Void, Never>?
     private var encoder: WeChatOpusEncoder?
@@ -29,6 +29,9 @@ private actor WeChatASRWorker {
     private var pendingBytes = 0
     private var inputEnded = false
     private var uploadWaiter: CheckedContinuation<Void, Never>?
+    private var inFlightUploads: [UInt64: Task<Void, Never>] = [:]
+    private var uploadCapacityWaiter: CheckedContinuation<Void, Never>?
+    private var smoothedUploadRTTMilliseconds: Double?
 
     private var sequence: UInt64 = 0
     private var totalBytesSent: UInt64 = 0
@@ -57,8 +60,7 @@ private actor WeChatASRWorker {
         self.onFailure = onFailure
 
         do {
-            let encoder = try WeChatOpusEncoder()
-            self.encoder = encoder
+            _ = try ensureEncoder()
 
             let resources = try await pool.checkout()
             checkedOut = true
@@ -72,7 +74,7 @@ private actor WeChatASRWorker {
             let cachedCredentials = resources.credentials
             let standbyChannel = resources.standbyChannel
 
-            let task = Task<(WeChatBootstrapCredentials, WeChatNotifyChannel, Bool), Error> { [weak self] in
+            let task = Task<(WeChatBootstrapCredentials, WeChatNotifyChannel, Bool, Bool), Error> { [weak self] in
                 if let standby = standbyChannel, let creds = cachedCredentials {
                     let attached = await standby.attach(
                         onMessage: { [weak self] frameData in
@@ -83,18 +85,23 @@ private actor WeChatASRWorker {
                         }
                     )
                     if attached {
-                        return (creds, standby, true)
+                        return (creds, standby, true, false)
                     }
                     await standby.close()
                 }
 
                 var activeCredentials: WeChatBootstrapCredentials
                 var usedCached = false
+                var preparedFreshSession = false
                 if let creds = cachedCredentials {
                     activeCredentials = creds
                     usedCached = true
                 } else {
                     activeCredentials = try await activePool.bootstrap(using: activeTransport)
+                    try Task.checkCancellation()
+                    guard let self else { throw CancellationError() }
+                    await self.prepareFreshSession(credentials: activeCredentials)
+                    preparedFreshSession = true
                 }
 
                 try Task.checkCancellation()
@@ -127,11 +134,11 @@ private actor WeChatASRWorker {
                     await openedChannel.close()
                     throw WeChatASRStandbyPool.serviceError
                 }
-                return (activeCredentials, openedChannel, false)
+                return (activeCredentials, openedChannel, false, preparedFreshSession)
             }
             connectTask = task
 
-            let (activeCredentials, activeChannel, fromStandby) = try await withTaskCancellationHandler {
+            let (activeCredentials, activeChannel, fromStandby, preparedFreshSession) = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
@@ -144,40 +151,79 @@ private actor WeChatASRWorker {
                 throw CancellationError()
             }
 
-            self.credentials = activeCredentials
-            self.channel = activeChannel
-            self.usedStandbyChannel = fromStandby
-            self.reconnectedStandbyOnce = false
-            self.voiceID = activeCredentials.newVoiceID()
-            self.state = WeChatTranscriptState()
-            self.pendingFrames = []
-            self.pendingBytes = 0
-            self.inputEnded = false
-            self.sequence = 0
-            self.totalBytesSent = 0
-            self.finishing = false
-            self.failureReason = nil
-
-            startUploader()
+            if preparedFreshSession {
+                // Credentials, state, and the uploader were activated before openNotify
+                // completed so buffered audio can upload while its ACK is still in flight.
+                channel = activeChannel
+            } else {
+                configureSession(credentials: activeCredentials, channel: activeChannel, fromStandby: fromStandby)
+                startUploader()
+            }
         } catch {
             connectTask?.cancel()
             connectTask = nil
-            let isCancellation = error is CancellationError || Task.isCancelled || closed
+            // An upload already running during the fresh-session openNotify handshake may
+            // fail first and close the worker; surface that failure instead of masking it
+            // as a cancellation caused by the resulting shutdown.
+            let recordedFailure = failureReason
+            let isCancellation = recordedFailure == nil
+                && (error is CancellationError || Task.isCancelled || closed)
             await shutdown(
                 invalidateCredentials: !isCancellation,
                 transportFailed: !isCancellation,
                 credentialsToReturn: isCancellation ? credentials : nil
             )
-            throw Self.mapError(error)
+            throw Self.mapError(recordedFailure ?? error)
         }
+    }
+
+    private func ensureEncoder() throws -> WeChatOpusEncoder {
+        if let encoder { return encoder }
+        let created = try WeChatOpusEncoder()
+        encoder = created
+        return created
+    }
+
+    private func configureSession(
+        credentials activeCredentials: WeChatBootstrapCredentials,
+        channel activeChannel: WeChatNotifyChannel,
+        fromStandby: Bool
+    ) {
+        self.credentials = activeCredentials
+        self.channel = activeChannel
+        usedStandbyChannel = fromStandby
+        reconnectedStandbyOnce = false
+        voiceID = activeCredentials.newVoiceID()
+        state = WeChatTranscriptState()
+        inputEnded = false
+        sequence = 0
+        totalBytesSent = 0
+        finishing = false
+        failureReason = nil
+    }
+
+    private func prepareFreshSession(credentials activeCredentials: WeChatBootstrapCredentials) {
+        guard !closed, channel == nil else { return }
+        credentials = activeCredentials
+        usedStandbyChannel = false
+        reconnectedStandbyOnce = false
+        voiceID = activeCredentials.newVoiceID()
+        state = WeChatTranscriptState()
+        inputEnded = false
+        sequence = 0
+        totalBytesSent = 0
+        finishing = false
+        failureReason = nil
+        startUploader()
     }
 
     func enqueue(_ pcm: Data) throws {
         if let failureReason { throw failureReason }
-        guard !closed, !finishing, let encoder, !pcm.isEmpty else {
+        guard !closed, !finishing, !pcm.isEmpty else {
             if closed || Task.isCancelled { throw CancellationError() }
             return
         }
+        let encoder = try ensureEncoder()
         let encodedFrames = try encoder.encode(pcm)
         guard !encodedFrames.isEmpty else { return }
 
@@ -225,7 +271,9 @@ private actor WeChatASRWorker {
 
             let clock = ContinuousClock()
             finalizationDeadline = clock.now + finalizationIdleTimeout
-            var nextPoll = clock.now + .milliseconds(state.packetIntervalMs)
+            // Ask immediately: the tail response often already carries the final state,
+            // and a full packet interval of idle waiting only adds latency after key-up.
+            var nextPoll = clock.now
 
             while !closed && !Task.isCancelled {
                 if let failureReason { throw failureReason }
@@ -240,9 +288,10 @@ private actor WeChatASRWorker {
                     throw PluginError.network("微信定稿持续无进展，等待超时。")
                 }
                 if now >= nextPoll {
-                    // A poll can time out while the independent push channel keeps receiving results.
+                    // Polling runs alongside the independent push channel. A transient poll
+                    // failure does not end the session while pushes can still deliver a final.
                     do { try await sendEndPoll() }
-                    catch let error as URLError where error.code == .timedOut { }
+                    catch is URLError { }
                     nextPoll = clock.now + .milliseconds(state.packetIntervalMs)
                     continue
                 }
@@ -274,6 +323,7 @@ private actor WeChatASRWorker {
     // MARK: - Upload Loop
 
     private func startUploader() {
+        guard uploader == nil else { return }
         uploader = Task { [weak self] in
             guard let self else { return }
             await self.runUploadLoop()
@@ -289,6 +339,7 @@ private actor WeChatASRWorker {
 
         do {
             while !closed && !Task.isCancelled {
+                if let failureReason { throw failureReason }
                 drainPendingFrames(into: &packetBuffer, hasAudioInPacket: &hasAudioInPacket)
 
                 if hasAudioInPacket {
@@ -301,34 +352,74 @@ private actor WeChatASRWorker {
                         let payload = packetBuffer
                         packetBuffer = Data()
                         hasAudioInPacket = false
+                        try await waitForInFlightUploadsToDrain()
+                        try Task.checkCancellation()
+                        guard !closed else { return }
+                        sequence += 1
+                        let packetSeq = sequence
+                        totalBytesSent += UInt64(payload.count)
                         hasSentPacket = true
-                        nextAllowedSendAt = clock.now + .milliseconds(state.packetIntervalMs)
-                        try await flush(payload: payload, isEnd: true)
+                        state.markEndSent(sequence: packetSeq)
+                        try launchUpload(payload: payload, sequence: packetSeq, isEnd: true, totalBytes: totalBytesSent)
+                        noteFinalizationProgress()
+                        try await waitForInFlightUploadsToDrain()
                         break
-                    } else if !hasSentPacket || limitReached || intervalElapsed {
-                        if hasSentPacket, let targetSendAt = nextAllowedSendAt, now < targetSendAt {
+                    }
+
+                    let sendImmediately = inputEnded
+                    if sendImmediately || !hasSentPacket || limitReached || intervalElapsed {
+                        if !sendImmediately, hasSentPacket, let targetSendAt = nextAllowedSendAt, now < targetSendAt {
                             try await clock.sleep(for: targetSendAt - now)
                             try Task.checkCancellation()
                             guard !closed else { return }
                             drainPendingFrames(into: &packetBuffer, hasAudioInPacket: &hasAudioInPacket)
                         }
+                        drainPendingFrames(into: &packetBuffer, hasAudioInPacket: &hasAudioInPacket)
                         let sendAsEnd = inputEnded && pendingFrames.isEmpty
+                        if sendAsEnd {
+                            // The end packet is the server's ordering barrier: never launch it
+                            // while an earlier upload (or its response) is still in flight.
+                            try await waitForInFlightUploadsToDrain()
+                        } else {
+                            try await waitForUploadCapacity(currentUploadWindow())
+                            try Task.checkCancellation()
+                            guard !closed else { return }
+                            drainPendingFrames(into: &packetBuffer, hasAudioInPacket: &hasAudioInPacket)
+                        }
+                        try Task.checkCancellation()
+                        guard !closed else { return }
                         let payload = packetBuffer
                         packetBuffer = Data()
                         hasAudioInPacket = false
                         hasSentPacket = true
-                        // Measure next packet interval from request start rather than response end
-                        // so HTTPS RTT does not stack onto every chunk interval.
+                        // Measure pacing from request start instead of response end so RTT
+                        // does not stack onto every chunk interval.
                         let sendStartedAt = clock.now
-                        try await flush(payload: payload, isEnd: sendAsEnd)
+                        sequence += 1
+                        let packetSeq = sequence
+                        totalBytesSent += UInt64(payload.count)
+                        if sendAsEnd { state.markEndSent(sequence: packetSeq) }
+                        try launchUpload(payload: payload, sequence: packetSeq, isEnd: sendAsEnd, totalBytes: totalBytesSent)
                         nextAllowedSendAt = sendStartedAt + .milliseconds(state.packetIntervalMs)
-                        if sendAsEnd { break }
-                    } else {
-                        try await waitUploadWake(until: nextAllowedSendAt)
+                        if sendAsEnd {
+                            noteFinalizationProgress()
+                            try await waitForInFlightUploadsToDrain()
+                            break
+                        }
+                    } else if let targetSendAt = nextAllowedSendAt {
+                        try await waitUploadWake(until: targetSendAt)
                     }
                 } else if inputEnded && pendingFrames.isEmpty {
                     if totalBytesSent > 0 {
-                        try await flush(payload: Data(), isEnd: true)
+                        try await waitForInFlightUploadsToDrain()
+                        try Task.checkCancellation()
+                        guard !closed else { return }
+                        sequence += 1
+                        let packetSeq = sequence
+                        state.markEndSent(sequence: packetSeq)
+                        try launchUpload(payload: Data(), sequence: packetSeq, isEnd: true, totalBytes: totalBytesSent)
+                        noteFinalizationProgress()
+                        try await waitForInFlightUploadsToDrain()
                     }
                     break
                 } else {
@@ -358,22 +449,39 @@ private actor WeChatASRWorker {
         }
     }
 
-    private func flush(payload: Data, isEnd: Bool) async throws {
-        sequence += 1
-        let packetSeq = sequence
-        totalBytesSent += UInt64(payload.count)
-        if isEnd {
-            state.markEndSent(sequence: packetSeq)
-        }
-        try await postAudioPacket(chunk: payload, sequence: packetSeq, isEnd: isEnd)
-        noteFinalizationProgress()
-    }
-
     private func sendEndPoll() async throws {
         if state.endSequence == nil {
             state.markEndSent(sequence: sequence)
         }
-        try await postAudioPacket(chunk: Data(), sequence: 0, isEnd: true)
+        guard !closed, var activeCredentials = credentials, let activeTransport = transport else {
+            throw CancellationError()
+        }
+        let taskID = activeCredentials.nextTaskID()
+        credentials = activeCredentials
+        let request = try WeChatASRProtocol.buildRecognizeHTTPRequest(
+            credentials: activeCredentials,
+            voiceID: voiceID,
+            chunk: Data(),
+            sequence: 0,
+            isEnd: true,
+            totalBytes: totalBytesSent,
+            taskID: taskID
+        )
+        let (data, statusCode, elapsed) = try await sendAudioRequestWithRetry(
+            request: request,
+            transport: activeTransport
+        )
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        if let error = handleUploadResponse(
+            data: data,
+            statusCode: statusCode,
+            credentials: activeCredentials,
+            elapsed: elapsed,
+            isEnd: false
+        ) {
+            throw error
+        }
     }
 
     private func waitUploadWake(until deadline: ContinuousClock.Instant?) async throws {
@@ -414,49 +522,206 @@ private actor WeChatASRWorker {
 
     // MARK: - HTTP & Notify Channel I/O
 
-    private func postAudioPacket(chunk: Data, sequence: UInt64, isEnd: Bool) async throws {
-        guard !closed, var activeCredentials = credentials, let activeTransport = transport else {
+    private func launchUpload(payload: Data, sequence: UInt64, isEnd: Bool, totalBytes: UInt64) throws {
+        guard !closed, let activeTransport = transport, var activeCredentials = credentials else {
             throw CancellationError()
         }
         let taskID = activeCredentials.nextTaskID()
         credentials = activeCredentials
-
         let request = try WeChatASRProtocol.buildRecognizeHTTPRequest(
             credentials: activeCredentials,
             voiceID: voiceID,
-            chunk: chunk,
+            chunk: payload,
             sequence: sequence,
             isEnd: isEnd,
-            totalBytes: totalBytesSent,
+            totalBytes: totalBytes,
             taskID: taskID
         )
-        let data: Data
-        let statusCode: Int
-        do {
-            (data, statusCode) = try await activeTransport.performHTTP(request)
-        } catch {
-            if !(error is CancellationError) && !Task.isCancelled {
-                transportFailed = true
-            }
-            throw error
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.performUploadTask(
+                request: request,
+                transport: activeTransport,
+                credentials: activeCredentials,
+                sequence: sequence,
+                isEnd: isEnd
+            )
         }
-        try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
+        inFlightUploads[sequence] = task
+    }
+
+    private func performUploadTask(
+        request: URLRequest,
+        transport activeTransport: any WeChatASRTransport,
+        credentials activeCredentials: WeChatBootstrapCredentials,
+        sequence: UInt64,
+        isEnd: Bool
+    ) async {
+        do {
+            let (data, statusCode, elapsed) = try await sendAudioRequestWithRetry(
+                request: request,
+                transport: activeTransport
+            )
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            let error = handleUploadResponse(
+                data: data,
+                statusCode: statusCode,
+                credentials: activeCredentials,
+                elapsed: elapsed,
+                isEnd: isEnd
+            )
+            finishInFlightUpload(sequence)
+            if let error {
+                fail(Self.mapError(error), invalidateCredentials: credentialsInvalidated, transportFailed: false)
+            }
+        } catch {
+            finishInFlightUpload(sequence)
+            guard !Task.isCancelled, !closed, !(error is CancellationError) else { return }
+            transportFailed = true
+            fail(Self.mapError(error), invalidateCredentials: credentialsInvalidated, transportFailed: true)
+        }
+    }
+
+    private func sendAudioRequestWithRetry(
+        request: URLRequest,
+        transport activeTransport: any WeChatASRTransport
+    ) async throws -> (Data, Int, Duration) {
+        var attempt = 0
+        while true {
+            attempt += 1
+            let started = ContinuousClock.now
+            do {
+                let (data, statusCode) = try await activeTransport.performHTTP(request)
+                return (data, statusCode, started.duration(to: .now))
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                guard Self.isRetryableTransportError(error),
+                      attempt < WeChatASRProtocol.uploadMaxAttempts else {
+                    throw error
+                }
+                do {
+                    try await ContinuousClock().sleep(
+                        for: .milliseconds(WeChatASRProtocol.uploadRetryDelayMilliseconds * attempt)
+                    )
+                } catch {
+                    throw CancellationError()
+                }
+                try Task.checkCancellation()
+            }
+        }
+    }
+
+    private static func isRetryableTransportError(_ error: Error) -> Bool {
+        if error is CancellationError || Task.isCancelled { return false }
+        let nsError = error as NSError
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        switch URLError.Code(rawValue: nsError.code) {
+        case .cancelled, .badURL, .unsupportedURL, .userCancelledAuthentication, .userAuthenticationRequired:
+            return false
+        default:
+            return true
+        }
+    }
+
+    @discardableResult
+    private func handleUploadResponse(
+        data: Data,
+        statusCode: Int,
+        credentials activeCredentials: WeChatBootstrapCredentials,
+        elapsed: Duration,
+        isEnd: Bool
+    ) -> Error? {
         guard statusCode == 200 else {
             credentialsInvalidated = true
-            throw WeChatASRStandbyPool.serviceError
+            return WeChatASRStandbyPool.serviceError
         }
-        guard !data.isEmpty else { return }
+        recordUploadRTT(elapsed)
+        guard !data.isEmpty else {
+            if isEnd { noteFinalizationProgress() }
+            return nil
+        }
         let plain: Data
         do {
             plain = try WeChatAES.decrypt(data, key: activeCredentials.scene2AESKey)
         } catch {
             credentialsInvalidated = true
-            throw error
+            return error
         }
-        if let parsed = try WeChatASRProtocol.parseRecognizeResponse(plain) {
-            try accept(parsed)
+        do {
+            if let parsed = try WeChatASRProtocol.parseRecognizeResponse(plain) {
+                try accept(parsed)
+            }
+        } catch {
+            return error
         }
+        if isEnd { noteFinalizationProgress() }
+        return nil
+    }
+
+    private func recordUploadRTT(_ duration: Duration) {
+        let components = duration.components
+        let milliseconds = Double(components.seconds) * 1000
+            + Double(components.attoseconds) / 1_000_000_000_000_000
+        let clamped = min(max(milliseconds, 1), 5000)
+        if let current = smoothedUploadRTTMilliseconds {
+            smoothedUploadRTTMilliseconds = current * 0.7 + clamped * 0.3
+        } else {
+            smoothedUploadRTTMilliseconds = clamped
+        }
+    }
+
+    private func currentUploadWindow() -> Int {
+        if inputEnded { return WeChatASRProtocol.maxConcurrentUploads }
+        let interval = max(1, state.packetIntervalMs)
+        let rtt = smoothedUploadRTTMilliseconds ?? Double(interval)
+        let desired = Int(ceil(rtt / Double(interval))) + 1
+        return min(
+            WeChatASRProtocol.maxConcurrentUploads,
+            max(WeChatASRProtocol.minConcurrentUploads, desired)
+        )
+    }
+
+    private func waitForUploadCapacity(_ capacity: Int) async throws {
+        while !closed && !Task.isCancelled {
+            if let failureReason { throw failureReason }
+            if inFlightUploads.count < capacity { return }
+            await waitForUploadCompletion()
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+        }
+    }
+
+    private func waitForInFlightUploadsToDrain() async throws {
+        while !closed && !Task.isCancelled {
+            if let failureReason { throw failureReason }
+            if inFlightUploads.isEmpty { return }
+            await waitForUploadCompletion()
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+        }
+    }
+
+    private func waitForUploadCompletion() async {
+        await withCheckedContinuation { continuation in
+            if inFlightUploads.isEmpty || closed || failureReason != nil || Task.isCancelled {
+                continuation.resume()
+                return
+            }
+            uploadCapacityWaiter?.resume()
+            uploadCapacityWaiter = continuation
+        }
+    }
+
+    private func finishInFlightUpload(_ sequence: UInt64) {
+        inFlightUploads.removeValue(forKey: sequence)
+        wakeUploadCapacityWaiter()
+    }
+
+    private func wakeUploadCapacityWaiter() {
+        let waiter = uploadCapacityWaiter
+        uploadCapacityWaiter = nil
+        waiter?.resume()
     }
 
     private func handleNotifyFrame(_ frameData: Data) {
@@ -614,6 +879,12 @@ private actor WeChatASRWorker {
         reconnectTask = nil
         uploader?.cancel()
         uploader = nil
+        for task in inFlightUploads.values {
+            task.cancel()
+        }
+        inFlightUploads.removeAll(keepingCapacity: false)
+        smoothedUploadRTTMilliseconds = nil
+        wakeUploadCapacityWaiter()
 
         let activeChannel = channel
         channel = nil
@@ -661,6 +932,7 @@ private actor WeChatASRWorker {
     var onTranscript: ((String) -> Void)?
     var onRecognitionProgress: (() -> Void)?
     var onFailure: ((Error) -> Void)?
+    var acceptsAudioBeforeStartCompletes: Bool { true }
 
     private let worker: WeChatASRWorker
     private var started = false

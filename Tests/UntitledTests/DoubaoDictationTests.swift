@@ -341,6 +341,57 @@ import UntitledCore
         #expect(controller.notice.contains("草稿"))
     }
 
+    @Test @MainActor func wechatOverlappingStartStreamsAudioWhileConnecting() async throws {
+        let dependencies = Dependencies()
+        dependencies.acceptsEarlyAudio = true
+        dependencies.startDelay = .milliseconds(200)
+        let controller = dependencies.allowedController()
+        defer { controller.cancel() }
+        try controller.toggle()
+        try await wait { dependencies.sessions.first?.started == 1 }
+        let session = try #require(dependencies.sessions.first)
+        try await wait { session.sentBeforeStartCompleted > 0 }
+        #expect(session.startCompleted == 0 && controller.phase == .connecting)
+        controller.stopRecording()
+        #expect(controller.phase == .finishing)
+        try await wait { controller.phase == .idle && controller.history.entries.count == 1 }
+        #expect(session.startCompleted == 1 && session.finished == 1)
+        #expect(dependencies.target.writes == [session.finalText])
+        #expect(dependencies.microphones[0].stopped >= 1)
+    }
+
+    @Test @MainActor func wechatCancelWhileConnectingStopsEarlyAudioWithoutLateFinal() async throws {
+        let dependencies = Dependencies()
+        dependencies.acceptsEarlyAudio = true
+        dependencies.suspendStart = true
+        let controller = dependencies.allowedController()
+        try controller.toggle()
+        try await wait { dependencies.sessions.first?.started == 1 }
+        try await wait { (dependencies.sessions.first?.sentBeforeStartCompleted ?? 0) > 0 }
+        controller.cancel()
+        try await wait { controller.phase == .idle }
+        #expect(dependencies.target.writes.isEmpty && dependencies.copies.isEmpty)
+        #expect(controller.history.entries.isEmpty && dependencies.sessions.first?.finished == 0)
+        #expect(dependencies.sessions.first?.cancelled == 1)
+        #expect(dependencies.microphones[0].stopped == 1)
+    }
+
+    @Test @MainActor func wechatStartFailureSurfacesAfterEarlyAudioWithoutSubmitting() async throws {
+        let dependencies = Dependencies()
+        dependencies.acceptsEarlyAudio = true
+        dependencies.startDelay = .milliseconds(120)
+        dependencies.startFailure = PluginError.network("模拟连接失败")
+        let controller = dependencies.allowedController()
+        try controller.toggle()
+        try await wait { dependencies.sessions.first?.started == 1 }
+        try await wait { (dependencies.sessions.first?.sentBeforeStartCompleted ?? 0) > 0 }
+        try await wait { controller.phase == .idle }
+        #expect(controller.notice.contains("模拟连接失败"))
+        #expect(dependencies.target.writes.isEmpty && dependencies.copies.isEmpty)
+        #expect(controller.history.entries.isEmpty && dependencies.sessions.first?.finished == 0)
+        #expect(dependencies.microphones[0].stopped == 1)
+    }
+
     @Test @MainActor func holdReleaseDuringConnectingFinishesTheCapturedShortUtterance() async throws {
         let dependencies = Dependencies()
         dependencies.startDelay = .milliseconds(150)
@@ -1426,6 +1477,8 @@ import UntitledCore
         var focusNotExposed = false, secure = false, unsupported = false, suspendStart = false
         var startDelay: Duration = .zero
         var recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4)
+        var acceptsEarlyAudio = false
+        var startFailure: Error?
         func controller(
             preferencesURL: URL? = nil,
             showsHUD: Bool = false,
@@ -1433,7 +1486,13 @@ import UntitledCore
         ) -> DoubaoDictationController {
             let controller = DoubaoDictationController(preferencesURL: preferencesURL, showsHUD: showsHUD, recognitionBudget: recognitionBudget, deliveryBudget: deliveryBudget, makeSession: { [self] provider in
                 providers.append(provider)
-                let session = Session(); session.suspendStart = suspendStart; session.startDelay = startDelay; sessions.append(session); return session
+                let session = Session()
+                session.suspendStart = suspendStart
+                session.startDelay = startDelay
+                session.acceptsAudioBeforeStartCompletes = acceptsEarlyAudio
+                session.startFailure = startFailure
+                sessions.append(session)
+                return session
             }, makeMicrophone: { [self] in
                 let microphone = Microphone(); microphones.append(microphone); return microphone
             }, makeTarget: { [self] in
@@ -1461,19 +1520,25 @@ import UntitledCore
         var onRecognitionProgress: (() -> Void)?
         var onFailure: ((Error) -> Void)?
         var started = 0, cancelled = 0, finished = 0, sentBytes = 0
+        var acceptsAudioBeforeStartCompletes = false
         var suspendStart = false
         var finalText = "下午 3 点。"
         var finishUpdates: [String] = []
         var finishUpdateInterval: Duration = .milliseconds(20)
         var finishDelay: Duration = .zero
         var startDelay: Duration = .zero, sendDelay: Duration = .zero
+        var startCompleted = 0, sentBeforeStartCompleted = 0
+        var startFailure: Error?
         func start() async throws {
             started += 1
             if suspendStart { try await Task.sleep(for: .seconds(60)) }
             if startDelay > .zero { try await Task.sleep(for: startDelay) }
+            if let startFailure { throw startFailure }
+            startCompleted += 1
         }
         func send(_ pcm: Data) async throws {
             sentBytes += pcm.count
+            if startCompleted == 0 { sentBeforeStartCompleted += 1 }
             if sendDelay > .zero { try await Task.sleep(for: sendDelay) }
         }
         func finish() async throws -> String {
