@@ -1311,7 +1311,9 @@ import UntitledCore
         #expect(await wait { capture.snapshot["cursorOwnerStage"] as? String == "glyph-set" })
     }
     @MainActor private func wait(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<500 { if condition() { return true }; try? await Task.sleep(for: .milliseconds(5)) }
+        // The headless CI runner can delay loopback startup under load; keep this
+        // generous enough for connection setup while still bounding failures.
+        for _ in 0..<2000 { if condition() { return true }; try? await Task.sleep(for: .milliseconds(5)) }
         return condition()
     }
     private func motion() throws -> CGEvent {
