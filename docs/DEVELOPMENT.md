@@ -332,7 +332,7 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 ### GitHub 自动发布
 
-日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。macOS CI 和宿主签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。`untitled-mac` 运行器需保持 Command Line Tools（最低构建 SDK 26）与 runner 服务在线；安装完整 Xcode 后 CI 自动增加 Xcode target 构建与产物 SDK 校验。
+日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。PR 的完整构建由 `macOS CI` 在 `pull_request` 上执行一次，PR 关闭、合并或更新提交会取消旧运行；Agent 分支 push 只保留给 PR 兜底触发，不占用 macOS 构建机。`main` 的 push 不再另跑一份独立 `macOS CI`，由 `Untitled release` 在合并 SHA 上唯一执行验证、打包并复用产物签名。每次 PR 合入 `main` 后，`Untitled release` 按合并 SHA 生成发布计划；计划中有新版本时在同一流水线完成验证与发布。macOS CI 和宿主签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。`untitled-mac` 运行器需保持 Command Line Tools（最低构建 SDK 26）与 runner 服务在线；安装完整 Xcode 后 CI 自动增加 Xcode target 构建与产物 SDK 校验。
 
 有宿主版本待发布时，只读 CI 完成应用构建（运行器有完整 Xcode 时还包含 Xcode target 构建）后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
 

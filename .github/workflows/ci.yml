@@ -2,7 +2,12 @@ name: macOS CI
 
 on:
   push:
+    # Agent branch pushes only dispatch the PR fallback; verify is skipped.
+    branches:
+      - 'agent/**'
+      - 'codex/**'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -26,8 +31,17 @@ on:
 permissions:
   contents: read
 
+# Closing or updating a PR cancels its stale run. Reusable release verification
+# runs use a unique run id so separate main pushes never cancel each other.
+concurrency:
+  group: macos-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   verify:
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.action == 'closed')
+      && !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main'))
     runs-on: [self-hosted, macOS, ARM64, untitled-mac]
     outputs:
       host_build: ${{ steps.archive.outputs.host_build }}
@@ -54,8 +68,6 @@ jobs:
             echo "has_xcode=false" >> "$GITHUB_OUTPUT"
             echo "完整 Xcode 不可用，使用 Command Line Tools 工具链；跳过 Xcode target 构建。"
           fi
-      - name: Build host package
-        run: swift build
       - name: Build app
         env:
           UNTITLED_SIGNING_IDENTITY: '-'
