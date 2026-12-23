@@ -93,6 +93,11 @@ jobs:
       SOURCE_POLICY: ${{ needs.plan.outputs.source_policy }}
       TAG: ${{ fromJSON(needs.plan.outputs.host).tag }}
       CHANNEL: ${{ vars.UNTITLED_HOST_RELEASE_CHANNEL || 'stable' }}
+      HTTP_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
+      HTTPS_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
+      ALL_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
+      NO_PROXY: 127.0.0.1,localhost,::1
+      NODE_USE_ENV_PROXY: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

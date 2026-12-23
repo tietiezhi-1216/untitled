@@ -47,10 +47,15 @@ if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
 fi
 
 # Re-sign the verified bundle. The notarization login stays in this shell.
+sign_started=$SECONDS
 /usr/bin/env -u UNTITLED_NOTARY_APPLE_ID -u UNTITLED_NOTARY_PASSWORD \
     python3 "$script_directory/release_app_bundle.py" sign \
     --app "$app" --entitlements "$entitlements" --identity "$identity"
+echo "Re-sign phase: $((SECONDS - sign_started))s"
+archive_started=$SECONDS
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$temporary/Untitled.zip"
+echo "Notarization archive phase: $((SECONDS - archive_started))s"
+notary_started=$SECONDS
 /usr/bin/xcrun notarytool submit "$temporary/Untitled.zip" \
     --apple-id "$UNTITLED_NOTARY_APPLE_ID" --team-id "$UNTITLED_DEVELOPER_ID_TEAM" \
     --password "$UNTITLED_NOTARY_PASSWORD" --wait --timeout 30m --output-format json > "$temporary/notary.json"
@@ -64,5 +69,10 @@ if result.get("status") != "Accepted" or not result.get("id"):
     sys.exit(f"Apple notarization {result.get('id', '?')}: {result.get('status', '?')}. Inspect it with notarytool log.")
 print(f"Apple notarization accepted: {result['id']}")
 PY
+echo "Apple notarization phase: $((SECONDS - notary_started))s"
+staple_started=$SECONDS
 /usr/bin/xcrun stapler staple "$app"
+echo "Staple phase: $((SECONDS - staple_started))s"
+package_started=$SECONDS
 python3 "$script_directory/package-app-release.py" --app "$app" --output "$output" --team "$UNTITLED_DEVELOPER_ID_TEAM"
+echo "Package phase: $((SECONDS - package_started))s"
