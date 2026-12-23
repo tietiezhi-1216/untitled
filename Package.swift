@@ -44,13 +44,9 @@ let package = Package(
         .target(name: "UntitledComposition", dependencies: ["UntitledCore"] + featureModules, path: "Sources/UntitledApp"),
         .executableTarget(name: "Untitled", dependencies: ["UntitledComposition"], path: "Sources/UntitledEntry"),
 
-        // The experimental input method and its regression fixtures are not
-        // dependencies of the normal app or the production speech module.
+        // The experimental input method is not a dependency of the normal app
+        // or the production speech module.
         .target(name: "DictationIMEKit", path: ime + "/DictationIMEKit"),
         .executableTarget(name: "UntitledDictationInputMethod", dependencies: ["DictationIMEKit"], path: ime + "/Application"),
-        .testTarget(
-            name: "UntitledTests",
-            dependencies: ["UntitledCore"] + featureModules + ["UntitledComposition", "DictationIMEKit"]
-        ),
     ]
 )

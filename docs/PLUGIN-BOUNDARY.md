@@ -14,7 +14,7 @@
 
 原生插件的实现归到各自的 `Plugins/<slug>/Sources/`。应用内资源路径、系统权限身份、应用支持目录和用户配置格式保持兼容。
 
-`UntitledPluginSDK` 提供通用数据模型；`UntitledHost` 只依赖 SDK。三个原生 Swift target 分别编译截图、共享和语音输入，均使用 SDK 和宿主接口。键鼠共享与无线麦各自注册运行时，同在共享 target 内复用传输和音频基础实现。位于 `Sources/Untitled/App/` 的 `UntitledComposition` 是唯一同时引用全部原生 target 的生产组合根。SwiftPM 和 Xcode 都从同一入口静态链接该产品，产出一个签名应用；这是编译期依赖约束，不是运行时沙盒。旧 IME 部件只用于独立输入法目标与测试，主应用不再链接它。
+`UntitledPluginSDK` 提供通用数据模型；`UntitledHost` 只依赖 SDK。三个原生 Swift target 分别编译截图、共享和语音输入，均使用 SDK 和宿主接口。键鼠共享与无线麦各自注册运行时，同在共享 target 内复用传输和音频基础实现。位于 `Sources/Untitled/App/` 的 `UntitledComposition` 是唯一同时引用全部原生 target 的生产组合根。SwiftPM 和 Xcode 都从同一入口静态链接该产品，产出一个签名应用；这是编译期依赖约束，不是运行时沙盒。旧 IME 部件只用于独立输入法目标，主应用不再链接它。
 
 截图和键鼠共享通过各自 `Tools/stage-app-resources.sh` 提供原生资源；命令行和 Xcode 共用构建入口。仅执行受审查的仓库构建脚本，安装 ZIP 不参与该过程。
 

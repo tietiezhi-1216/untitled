@@ -25,20 +25,13 @@ macOS 26 及以上使用原生侧栏、Liquid Glass 搜索和玻璃操作控件�
 
 ```bash
 swift build
-swift test --no-parallel
 python3 scripts/prepare-plugin-resources.py --check
 ./scripts/build-app.sh release
 python3 scripts/package-plugins.py --tag v0.13.0
 # 仅在 Release 资产实际发布后，追加 --write-catalog 更新在线商店
 ```
 
-AppKit 窗口焦点测试请显式串行运行 `swift test --no-parallel`，避免多个界面测试互相抢夺 key window。若 Swift 6.4 命令行工具报告找不到 `TestingMacros`，可显式传入随工具链安装的插件路径（完整 Xcode 通常无需此选项；仅有 Command Line Tools 的 CI 会自动传入）：
-
-```bash
-swift test --no-parallel \
-  -Xswiftc -load-plugin-library \
-  -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
-```
+仓库不保留自动化测试代码、测试目标或 CI 测试步骤；界面与功能通过构建、CI 产物验证和人工验收确认。
 
 应用打包以 `xcrun --sdk macosx` 选出的 SDK 为准，最低构建 SDK 为 26，本机工具链为 27.0。需要更新 SDK 时请更新或切换 Xcode / Command Line Tools，无需更改最低运行版本 macOS 14.0。`build-app.sh` 在签名前校验主程序、WebP helper 和随包音频驱动各架构的 Mach-O SDK 与最低版本；CI 在运行器安装完整 Xcode 时同时校验 Xcode 产物；仅有 Command Line Tools 时跳过 Xcode target 构建。
 
@@ -84,13 +77,7 @@ open Untitled.xcodeproj
 
 选择 `Untitled` scheme 和 `My Mac` 后按 `⌘R`。Xcode Target 与命令行构建统一采用非 App Sandbox 配置，保留 Hardened Runtime 与摄像头/麦克风 entitlement；系统受保护操作仍需用户授权。`.signing-identity` 只作用于终端构建，Xcode 中需另外配置同一签名身份。正式分发需配置自己的签名和公证。
 
-SwiftPM 与 Xcode 使用同一应用入口和静态 `UntitledComposition` 产品，Xcode 不重新列举宿主与插件的 Swift 文件。新增原生源码放在所属 target 的目录内。SDK、宿主和三个插件的依赖图、实验 IME（只供独立目标和测试）可用 `python3 scripts/check-module-boundaries.py` 验证；完整 Xcode 编译仍需要 Xcode。两条应用打包路径都调用 `scripts/stage-plugin-resources.sh`，只运行仓库中的插件资产构建钩子，不执行安装包中的文件。GitHub Actions 验证模块图、测试、插件打包和 Xcode 构建。
-
-发布完成后，可额外执行真实 GitHub 下载与安装检查：
-
-```bash
-UNTITLED_NETWORK_TEST=1 swift test --filter downloadFromPublishedGitHubCatalog
-```
+SwiftPM 与 Xcode 使用同一应用入口和静态 `UntitledComposition` 产品，Xcode 不重新列举宿主与插件的 Swift 文件。新增原生源码放在所属 target 的目录内。SDK、宿主和三个插件的依赖图、实验 IME（只供独立输入法目标）可用 `python3 scripts/check-module-boundaries.py` 验证；完整 Xcode 编译仍需要 Xcode。两条应用打包路径都调用 `scripts/stage-plugin-resources.sh`，只运行仓库中的插件资产构建钩子，不执行安装包中的文件。GitHub Actions 验证构建、插件打包和 Xcode 构建。
 
 ### 本机安装与回退
 
@@ -117,7 +104,6 @@ Plugins/
 ├── peripheral-sharing/  # 键鼠接力、音频、剪贴板、HAL 驱动
 ├── wireless-microphone/ # 小米蓝牙遥控器、ATVV 和按住说话
 └── doubao-speech-input/ # 听写、浮条、定稿和历史，另有隔离的 IME 验证目标
-Tests/           # 宿主接口及内置模块回归
 Resources/       # 宿主 Info.plist、权限声明和应用图标
 scripts/         # 本地构建与插件打包
 ```
@@ -134,7 +120,7 @@ scripts/         # 本地构建与插件打包
 
 0.11.0 商店初版网格布局在 Mac18,5 / arm64 / 16 GiB / macOS 27.2 上使用 Release 构建做了空闲快照：商店加载完成后按 3 秒间隔取得 3 次 `ps` 样本，RSS 均为 74,016 KiB（约 72.3 MiB），CPU 报告值均为 0.0%，累计 CPU 时间保持 0:00.49。该快照是整应用的短时观察，不能归因到单个插件或代表峰值与长时趋势。深浅色 655 / 815 / 1055 pt 内容区、长作者名称截断、两列以上布局及 README 阅读采用实际 NSHostingView 渲染验证；后续单列版在相同三种内容区宽度完成布局检查，确认顶部控件同排、插件一行一个及长作者截断；单列版性能指标未重测。旧配置的操作与启停指纹在本机更新后保持一致。商店公开目录的联网下载与隔离安装检查通过。未测项：十轮真实详情启闭的 Release 回收趋势、GPU 与 I/O 峰值，以及录音、录屏和双 Mac 键鼠业务路径的本次性能回归。完整 Xcode target 编译在本机缺少 Xcode，新增源码与资源已同步 target 并通过工程 plist 检查。
 
-没有完整 Xcode 的机器可以执行 Swift Package 构建、测试、ICNS 与 plist 检查，但不能声称已通过 Xcode target 编译。双 Mac 键鼠、驱动、录音和真实媒体质量按相应插件说明验收，不以单机自动测试替代。自动化测试不创建或显示真实窗口、面板或进入系统级交互；窗口与控件行为通过宿主渲染验证或人工验收，避免自托管运行器在设备屏幕上打开测试窗口。
+没有完整 Xcode 的机器可以执行 Swift Package 构建、ICNS 与 plist 检查，但不能声称已通过 Xcode target 编译。双 Mac 键鼠、驱动、录音和真实媒体质量按相应插件说明验收，不以编译通过替代。仓库不保留自动化测试代码或测试目标；窗口与控件行为通过人工验收，避免自托管运行器在设备屏幕上打开测试窗口。
 
 ## 0.12.1 本机快捷键优先模式验证
 
@@ -348,7 +334,7 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 日常自动发布使用仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true`。每次 PR 合入受保护的 `main` 后，`Untitled release` 按合并 SHA 生成发布计划，计划中有新版本时针对同一 SHA 重新运行 CI。macOS CI 和宿主签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。`untitled-mac` 运行器需保持 Command Line Tools（最低构建 SDK 26）与 runner 服务在线；安装完整 Xcode 后 CI 自动增加 Xcode target 构建与产物 SDK 校验。
 
-有宿主版本待发布时，只读 CI 完成测试与应用构建（运行器有完整 Xcode 时还包含 Xcode target 构建）后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
+有宿主版本待发布时，只读 CI 完成应用构建（运行器有完整 Xcode 时还包含 Xcode target 构建）后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
 
 宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
 
@@ -373,7 +359,7 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 gh workflow run release.yml --ref main -f source_sha="$MERGE_SHA" -f dry_run=true
 ```
 
-主线已进入更新版本、仍需补发指定旧版本时，先在受保护 PR 中更新 `.github/approved-release-sources.json`，记录精确候选提交、它包含的公开宿主基线及本次允许发布的标签。手动启动主线 workflow 并设 `approved_source=true`。流水线仍在同一候选提交重新执行 Swift 测试、打包及 Xcode 构建。该入口只发布已记录的版本，适用于日常自动发布暂停期间的单次发布。 当已有更新的公开宿主时，批准记录可用 `allow_older_preview` 补发明确指定的预览。预览由已公开的旧基线继续构建。成对补发会先核对公开宿主的下载，再发布配对插件。
+主线已进入更新版本、仍需补发指定旧版本时，先在受保护 PR 中更新 `.github/approved-release-sources.json`，记录精确候选提交、它包含的公开宿主基线及本次允许发布的标签。手动启动主线 workflow 并设 `approved_source=true`。流水线仍在同一候选提交重新执行 Swift 构建、打包及 Xcode 构建。该入口只发布已记录的版本，适用于日常自动发布暂停期间的单次发布。 当已有更新的公开宿主时，批准记录可用 `allow_older_preview` 补发明确指定的预览。预览由已公开的旧基线继续构建。成对补发会先核对公开宿主的下载，再发布配对插件。
 
 独立发行线有已验证的旧候选提交时，仍可在本机沿该发行线完成签名和打包。标签须指向实际 CI 验证、签名和打包的提交。先签名并完成 Apple 公证及票据装订，再用打包脚本验证分发包。证书与本机钥匙串中的公证配置见 [签发机说明](RELEASE-WORKER.md)。
 

@@ -4,7 +4,7 @@
 
 ## 实现方式
 
-已有宿主能力可通过 manifest v2 组合成独立 ZIP。全新的原生能力连同服务、provider 与测试提交到宿主，再由清单启用。任意 Swift 动态库、JavaScript、Shell、agent 执行器不是当前 ZIP 支持的格式；扩展运行时须同步实现协议、权限和停止机制。
+已有宿主能力可通过 manifest v2 组合成独立 ZIP。全新的原生能力连同服务、provider 与说明提交到宿主，再由清单启用。任意 Swift 动态库、JavaScript、Shell、agent 执行器不是当前 ZIP 支持的格式；扩展运行时须同步实现协议、权限和停止机制。
 
 ```bash
 python3 scripts/new-plugin.py my-plugin --id dev.alice.my-plugin --name "My Plugin" --author alice
@@ -63,4 +63,4 @@ python3 scripts/package-plugins.py --tag v1.0.0 \
 
 ## PR 说明
 
-描述需求、操作后的行为、插件 ID / 版本、协议变化和验证结果。新增权限或网络服务说明触发时机、目的地和停止方式；资源密集路径或性能变更给出测量环境、前后数据和未测项。小改动简短说明即可，文档不强求测试。避免混入个人配置或无关的大型产物。
+描述需求、操作后的行为、插件 ID / 版本、协议变化和验证结果。新增权限或网络服务说明触发时机、目的地和停止方式；资源密集路径或性能变更给出测量环境、前后数据和未测项。小改动简短说明即可；仓库不保留自动化测试代码。避免混入个人配置或无关的大型产物。
