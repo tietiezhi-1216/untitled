@@ -16,10 +16,26 @@ read -r -a archs <<< "$UNTITLED_BUILD_ARCHS"
 for arch in "${archs[@]}"; do
     case "$arch" in arm64|x86_64) ;; *) echo "Unsupported app architecture: $arch" >&2; exit 1 ;; esac
 done
+hooks=()
 for hook in "$root"/Features/*/Tools/stage-app-resources.sh; do
     [[ -f "$hook" && ! -L "$hook" ]] || continue
-    /bin/bash "$hook" "$stage"
+    hooks+=("$hook")
 done
+pids=()
+for hook in "${hooks[@]}"; do
+    /bin/bash "$hook" "$stage" &
+    pids+=("$!")
+done
+status=0
+for index in "${!hooks[@]}"; do
+    if ! wait "${pids[$index]}"; then
+        echo "Resource staging hook failed: ${hooks[$index]}" >&2
+        status=1
+    fi
+done
+if [[ "$status" -ne 0 ]]; then
+    exit "$status"
+fi
 # Xcode may leave previous build outputs in place; only merge the generated contents.
 # Nothing is copied into the destination until all hooks have succeeded.
 /usr/bin/ditto "$stage" "$app/Contents"

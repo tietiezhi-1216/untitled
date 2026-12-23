@@ -2,6 +2,7 @@
 set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cache="$project_root/dist/helpers"
+archive_cache="${UNTITLED_SOURCE_CACHE:-$cache}"
 version=1.6.0
 checksum=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
 arch="${2:-$(uname -m)}"
@@ -11,16 +12,31 @@ sdk_build="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$sdk/Syste
 source_root="$cache/webp-source-$sdk_build-$arch"
 source_directory="$source_root/libwebp-$version"
 webp_prefix="$cache/webp-$version-macos14-$sdk_build-$arch"
+archive="$archive_cache/libwebp-$version.tar.gz"
 output="${1:-$cache/img2webp}"
-if [[ ! -f "$webp_prefix/lib/libwebpmux.a" ]]; then
-    mkdir -p "$source_root"
-    archive="$cache/libwebp-$version.tar.gz"
-    if [[ ! -f "$archive" ]]; then
-        curl -fL --retry 2 "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-$version.tar.gz" -o "$archive.download"
-        mv "$archive.download" "$archive"
-    fi
+verify_archive() {
+    [[ -f "$archive" && ! -L "$archive" ]] || return 1
+    local actual
     actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
-    if [[ "$actual" != "$checksum" ]]; then echo 'libwebp 下载校验失败。' >&2; exit 1; fi
+    [[ "$actual" == "$checksum" ]]
+}
+if [[ ! -f "$webp_prefix/lib/libwebpmux.a" ]]; then
+    mkdir -p "$source_root" "$archive_cache"
+    if ! verify_archive; then
+        temporary="$(mktemp "$archive_cache/.libwebp-$version.XXXXXX")"
+        if ! curl -fL --retry 2 "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-$version.tar.gz" -o "$temporary"; then
+            rm -f "$temporary"
+            echo 'libwebp 下载失败。' >&2
+            exit 1
+        fi
+        actual="$(shasum -a 256 "$temporary" | awk '{print $1}')"
+        if [[ "$actual" != "$checksum" ]]; then
+            rm -f "$temporary"
+            echo 'libwebp 下载校验失败。' >&2
+            exit 1
+        fi
+        mv -f "$temporary" "$archive"
+    fi
     tar -xzf "$archive" -C "$source_root"
     (
         cd "$source_directory"

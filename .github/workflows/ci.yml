@@ -73,6 +73,7 @@ jobs:
       - name: Build app
         env:
           UNTITLED_SIGNING_IDENTITY: '-'
+          UNTITLED_SOURCE_CACHE: ${{ runner.workspace }}/.untitled-source-cache
         run: ./scripts/build-app.sh release
       - name: Build Xcode target
         if: ${{ steps.toolchain.outputs.has_xcode == 'true' }}
@@ -95,6 +96,17 @@ jobs:
           /usr/bin/codesign --verify --deep --strict "$app"
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
           sha256="$(/usr/bin/shasum -a 256 "$archive")"
+          handoff_dir="$RUNNER_WORKSPACE/.untitled-release-handoff"
+          if [[ -L "$handoff_dir" ]]; then
+            echo "Local release handoff directory must not be a symlink" >&2
+            exit 1
+          fi
+          mkdir -p "$handoff_dir"
+          handoff_name="verified-host-$SOURCE-$GITHUB_RUN_ID.zip"
+          find "$handoff_dir" -maxdepth 1 -type f -name 'verified-host-*.zip' ! -name "$handoff_name" -delete
+          handoff_tmp="$(mktemp "$handoff_dir/.verified-host.XXXXXX")"
+          cp "$archive" "$handoff_tmp"
+          mv -f "$handoff_tmp" "$handoff_dir/$handoff_name"
           sdk="$(xcrun --sdk macosx --show-sdk-version)"
           # The earliest approved snapshot predates linked SDK validation.
           if [[ "$APPROVED_SOURCE" == true && ! -f scripts/check-app-sdk.sh ]]; then
