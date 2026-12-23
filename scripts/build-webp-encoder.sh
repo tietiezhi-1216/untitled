@@ -1,7 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cache="$project_root/dist/helpers"
+cache="${UNTITLED_HELPER_CACHE:-$project_root/dist/helpers}"
+if [[ -n "${UNTITLED_HELPER_CACHE:-}" && ( "$cache" != /* || -L "$cache" ) ]]; then
+    echo '辅助构建缓存路径必须是绝对路径且不能是符号链接。' >&2
+    exit 1
+fi
 archive_cache="${UNTITLED_SOURCE_CACHE:-$cache}"
 version=1.6.0
 checksum=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564

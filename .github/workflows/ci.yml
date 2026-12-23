@@ -42,6 +42,9 @@ jobs:
     if: >-
       !(github.event_name == 'pull_request' && github.event.action == 'closed')
       && !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main'))
+      && (github.event_name != 'pull_request'
+          || (github.event.pull_request.head.repo.full_name == github.repository
+              && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)))
     runs-on: [self-hosted, macOS, ARM64, untitled-mac]
     env:
       HTTP_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
@@ -80,6 +83,8 @@ jobs:
         env:
           UNTITLED_SIGNING_IDENTITY: '-'
           UNTITLED_SOURCE_CACHE: ${{ runner.workspace }}/.untitled-source-cache
+          UNTITLED_HELPER_CACHE: ${{ (inputs.archive_host || github.event_name == 'workflow_dispatch') && format('{0}/.untitled-release-cache/helpers', runner.workspace) || '' }}
+          UNTITLED_BUILD_CACHE: ${{ (inputs.archive_host || github.event_name == 'workflow_dispatch') && format('{0}/.untitled-release-cache/build', runner.workspace) || '' }}
         run: ./scripts/build-app.sh release
       - name: Build Xcode target
         if: ${{ steps.toolchain.outputs.has_xcode == 'true' }}
