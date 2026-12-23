@@ -7,7 +7,7 @@
 | 范围 | 当前值 |
 | --- | --- |
 | 产品、Swift package / module / target / scheme、可执行文件 | `Untitled` |
-| 工程、源码、测试 | `Untitled.xcodeproj`、`Sources/Untitled`、`Tests/UntitledTests` |
+| 工程、源码 | `Untitled.xcodeproj`、`Sources/Untitled` |
 | Bundle ID、UserDefaults、Application Support / Caches | `com.untitled.app` |
 | 内置插件 | `com.untitled.global-shortcuts`、`com.untitled.screenshot`、`com.untitled.peripheral-sharing`、`com.untitled.doubao-speech-input` |
 | Keychain service | `com.untitled.app.capture`、`com.untitled.app.peripheral-sharing` |

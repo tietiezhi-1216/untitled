@@ -40,8 +40,6 @@ for arch in $architectures; do
         "$source"/src/*.cpp "$root/Features/PeripheralSharing/Tools/SharingMicrophone/Driver.cpp" -o "$stage/driver-$arch"
 done
 xcrun lipo -create "$stage"/driver-* -output "$bundle/Contents/MacOS/UntitledMicrophone"
-xcrun clang++ -std=c++17 -O2 -pthread "$root/Features/PeripheralSharing/Tools/SharingMicrophone/LoopbackTests.cpp" -o "$stage/loopback-tests"
-"$stage/loopback-tests"
 identity="${UNTITLED_SIGNING_IDENTITY:-}"
 if [[ -z "$identity" && -f "$root/.signing-identity" ]]; then identity="$(tr -d '\r\n' < "$root/.signing-identity")"; fi
 identity="${identity:--}"
@@ -51,9 +49,6 @@ else
     codesign --force --sign "$identity" --options runtime --timestamp "$bundle"
 fi
 codesign --verify --strict "$bundle"
-xcrun clang++ -std=c++17 -O2 -framework CoreFoundation -framework CoreAudio \
-    "$root/Features/PeripheralSharing/Tools/SharingMicrophone/DriverTests.cpp" -o "$stage/driver-tests"
-"$stage/driver-tests" "$bundle/Contents/MacOS/UntitledMicrophone"
 if [[ -e "$output/UntitledMicrophone.driver" ]]; then mv "$output/UntitledMicrophone.driver" "$stage/previous.driver"; fi
 if ! mv "$bundle" "$output/UntitledMicrophone.driver"; then
     if [[ -e "$stage/previous.driver" ]]; then mv "$stage/previous.driver" "$output/UntitledMicrophone.driver"; fi

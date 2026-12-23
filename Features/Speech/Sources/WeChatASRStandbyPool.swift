@@ -492,11 +492,6 @@ actor WeChatASRStandbyPool {
         transport != nil
     }
 
-    func pingStandbyForTesting() async -> Bool {
-        guard let channel = standbyChannel else { return false }
-        return await channel.ping(timeout: pingTimeout)
-    }
-
     func addStatusObserver(_ observer: @escaping @Sendable (WeChatStandbyStatus) -> Void) -> UUID {
         let id = UUID()
         statusObservers[id] = observer
@@ -675,11 +670,6 @@ actor WeChatASRStandbyPool {
         }
 
         resumeMaintenanceIfEligible(afterFailure: invalidateCredentials || transportFailed)
-    }
-
-    /// Explicitly stores credentials (used by tests or migration helpers).
-    func storeCredentialsForTesting(_ credentials: WeChatBootstrapCredentials) {
-        self.credentials = credentials
     }
 
     // MARK: - Protocol Execution (Shared by Standby Pre-Warming & Active Dictation)

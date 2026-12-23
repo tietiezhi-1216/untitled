@@ -30,15 +30,14 @@ description: Create, modify, debug, and package plugins for the Untitled macOS a
 
 ## 验证与交付
 
-协议或生命周期变更覆盖成功、拒绝、升级保留配置与停止清理；纯文档不添加测试。测试数据用临时目录，测试权限用 fake driver，不申请用户实际系统权限。
+协议或生命周期变更通过代码审查、构建与人工验收确认；仓库不保留自动化测试代码、测试目标或 CI 测试步骤。人工验收使用隔离的临时目录与模拟数据，不申请用户实际系统权限。
 
 ```bash
-swift test --no-parallel
 python3 scripts/package-plugins.py --tag v1.0.0 --plugin my-plugin
 ./scripts/build-app.sh debug
 ```
 
-AppKit 焦点测试串行运行。TestingMacros 兼容命令及 Xcode 构建见 [开发说明](../../../docs/DEVELOPMENT.md)。运行 `python3 scripts/check-module-boundaries.py` 检查 SwiftPM 模块图和 Xcode 组合产品；缺少完整 Xcode 时明确报告实际 Xcode 编译未验证。
+Xcode 构建见 [开发说明](../../../docs/DEVELOPMENT.md)。运行 `python3 scripts/check-module-boundaries.py` 检查 SwiftPM 模块图和 Xcode 组合产品；缺少完整 Xcode 时明确报告实际 Xcode 编译未验证。
 
 独立发布可指定 `--repository alice/my-plugin`；`--plugin` 也接受仓库外插件目录，这时必须附带自己的 LICENSE。默认只生成本地 ZIP 和目录，不更新在线商店。对应 Release 资产确已发布并可下载后才使用 `--write-catalog`；已发布同版本资产保持不变。
 

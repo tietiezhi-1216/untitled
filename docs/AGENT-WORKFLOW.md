@@ -51,7 +51,7 @@
 
 - 编排使用短期 `GITHUB_TOKEN`，不新增 PAT、复制本机 OAuth token 或读取发布 / 签名秘密。read-scoped token 的仓库元数据可能省略管理级合并设置，不能把字段缺失误判为关闭，也不为此扩大到管理员权限；实际登记 / 合并 API 始终按服务端设置和保护规则判定。
 - 编排的 write 权限只在独立 job。`workflow_run` / `pull_request_target` **只检出受保护 main 的 `.github/scripts`**；不检出 head / merge ref，不执行提交消息或分支字符串，不下载 PR 产物 / 缓存，不运行 PR 的脚本。
-- 测试 CI 仍只有 `contents: read`。测试、打包和 Xcode 构建不会获得编排的 write token。
+- CI 仍只有 `contents: read`。打包和 Xcode 构建不会获得编排的 write token。
 - GitHub 当前对 token 创建的 PR 可能将 CI 置于 approval-required。编排只批准已登记、受信任同仓库 PR 的准确 head 上、本仓库既定 CI workflow 的 `action_required` run；不批准 fork、部署 environment 或 PR review，不伪造检查。
 - GitHub token 产生的 push 通常不会再触发 push 工作流。因此正常 update-branch 后显式 `workflow_dispatch` 只读 CI；该事件是 GitHub 明确支持的例外，新 run 绑定更新后的分支 SHA。普通 Agent 用本机 `gh` 建 PR 则正常触发 PR CI，无需此兜底。
 - `Untitled release` 监听 main 的 push。PR 编排也会为受保护合并补发指向准确合并 SHA 的事件。仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true` 启用日常自动发布，macOS 构建和签名使用仓库 self-hosted 运行器 `untitled-mac`，发布计划、插件打包和上传使用 GitHub 托管的 `ubuntu-latest`。
@@ -74,9 +74,4 @@ main 的 PR、`verify`、strict up-to-date、管理员同样受保护、禁止 f
 
 ## 验证
 
-```bash
-node --test .github/scripts/agent-pr.test.cjs
-python3 -m unittest discover -s Tests/Automation
-```
-
-离线测试覆盖受保护 PR 合并、发布触发补偿、独立版本、公开下载校验，以及 Git worktree 的安全清理和 main 快进。凭据配置完成后，用真实的宿主版本核对签名、公开下载和本机安装。
+仓库不保留自动化测试代码、测试目标或 CI 测试步骤。交付通过 `swift build`、`./scripts/build-app.sh`、版本发布计划、公开下载 SHA-256 核对、本机安装启动以及人工验收确认；`Agent PR automation` 仅按受保护 PR、CI 和发布状态执行编排。

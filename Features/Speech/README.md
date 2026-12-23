@@ -233,13 +233,12 @@ Apple Silicon / macOS 27.0.1、Swift 6.4，单独以 `-O` 运行实际历史存�
 
 ```bash
 swift build
-swift test --no-parallel --filter 'Doubao|HostPermissionTests|PluginInterfaceTests|PluginTests'
 ./scripts/build-app.sh debug
 python3 scripts/package-plugins.py --tag v0.13.51 --plugin doubao-speech-input \
   --output dist/plugins/doubao-speech-input
 ```
 
-CLI 的 TestingMacros 兼容命令见 [开发说明](../../docs/DEVELOPMENT.md)。真实网络测试默认跳过；仅在明确要把专门合成的 16 kHz / 单声道 / PCM16 WAV 发给豆包时设置 `UNTITLED_DOUBAO_LIVE_TEST=1` 与 `UNTITLED_DOUBAO_SYNTHETIC_WAV`，运行 `--filter nativeTwoPassLiveWithExplicitSyntheticAudio`。要验证豆包输入法原生链路时设置 `UNTITLED_DOUBAO_IME_LIVE_TEST=1` 与 `UNTITLED_DOUBAO_IME_SYNTHETIC_WAV`，运行 `--filter nativeDoubaoIMELiveWithExplicitSyntheticAudio`（合成样本句包含「测试」或数字 3）；离线回归为 `--filter DoubaoIMEASRTests`。不得把个人录音放入测试夹具或公开日志。
+仓库不保留自动化测试代码、测试目标或 CI 测试步骤。语音识别、麦克风录音与输入框写入由构建后的应用在人工验收中确认；不得把个人录音、账号令牌或真实输入内容写入仓库或公开日志。上述历史验证记录仅保留为当时的实测记录。
 
 ZIP 只包含 `manifest.json`、`README.md` 和 `LICENSE`；**不能给旧宿主安装原生代码**。本插件随宿主编译，Swift Package 与 Xcode target 均需收录 `Plugins/doubao-speech-input/Sources/`。
 

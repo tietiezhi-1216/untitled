@@ -71,11 +71,7 @@ Untitled-macOS-universal-v1.2.3.zip
 - 应用级共享模型只持有一个后台检查循环、一个检查任务和一个下载／安装任务；取消也必须完成清理才允许再检查或下载。空闲时不运行网络任务或文件任务；后台只保留一个每 6 小时唤醒的休眠任务，不轮询、不使用系统定时器。后台准备完成后只有一个临时更新工作目录，正常退出和对象释放会清理；安装成功后由 helper 清理。手动检查/下载与后台共用互斥状态，准备中不并发检查或重复下载。
 - 元数据请求超时 20 秒、总资源超时 25 秒，响应体最多 4 MiB（所有分页合计，每页 100 条，最多 20 页），流式读入，未知长度也执行上限；解码前再次检查。单个宿主条目最多 256 个资产；保留的说明最多 16 KiB UTF-8、标题最多 320 字节，并保持有效 UTF-8。说明按纯文本显示，不加载远程图片或执行嵌入内容。
 - 下载请求超时 30 秒、总资源超时 10 分钟，不等待网络恢复，不自动重试下载；后台检查间隔 6 小时，单次检查仍受 20 秒请求超时、25 秒总资源超时与 4 MiB 元数据上限约束。校验文件上限 16 KiB、ZIP 上限 300 MiB，下载后严格核对元数据声明大小并流式计算 SHA-256。后台预下载会在临时目录同时保留 ZIP 与解压后的候选应用，磁盘开销不超过本次 ZIP 与解压包之和（受 300 MiB ZIP 上限约束），不常驻内存；更新工作目录、暂存包与解压目录均使用唯一名称并在成功安装、取消、失败、退出或对象释放时清理；备份最多随每次成功更新在新版本下增加一份旧版本副本，不自动删除用户目录中的历史备份。
-- 离线回归使用 fake HTTP／下载器／解压器／验证器／安装器及隔离临时目录，覆盖惰性、串行分页、取消排空、迟到结果、错误、按版本号选最高版（含预发布与正式版共存、忽略草稿和插件发布）、禁止降级、架构／本体包筛选、来源拒绝、正文预算、ZIP 与校验资产筛选、下载进度、校验文件和 SHA-256 拒绝、大小不符、解压／验证失败清理、退出阻断与安装失败恢复、取消下载清理、旧包备份与暂存、真实 `/bin/sh` helper 的成功替换／备份保留／启动失败回滚与工作目录清理、后台检查立即运行与间隔、不可用运行环境不启动后台检查、后台自动准备但不自动安装、一键安装复用已准备更新、下载失败后重试、取消后台准备、新版本报告清理旧准备、退出清理与无保留环。不创建或显示真实窗口，不操作真实鼠标、焦点、音频或系统权限。
-- 可选公开下载校验：`UNTITLED_HOST_UPDATE_NETWORK_TEST=1 swift test --no-parallel --filter publishedReleasesCanBeCheckedByVersionNumberWithoutDownloadingAnApplication` 只读取元数据，不下载应用。
-- 可选真实下载／校验（不安装）：`UNTITLED_HOST_UPDATE_DOWNLOAD_TEST=1 swift test --no-parallel --filter publishedHostReleaseDownloadsVerifiesAndValidatesWithoutInstalling`，会下载公开最新宿主 ZIP、校验 SHA-256、解压并验证 Developer ID／Hardened Runtime／分发校验；默认跳过。
-- 可选本机 Developer ID 应用上下文校验：`UNTITLED_HOST_UPDATE_LOCAL_APP=/Applications/Untitled.app swift test --no-parallel --filter installedDeveloperIDAppExposesAutomaticUpdateContext`；默认跳过。
 
-响应字节预算、流式下载和流式哈希不等于整个进程的内存峰值。受控负载下的完整应用 CPU、physical footprint、GPU、I/O 峰值与十轮真实设置窗口启闭回收尚未测，不凭编译、fake 测试或短时离屏渲染宣称性能合格。首次引入本功能时，已用真实公开的 0.22.3 发布包验证下载、SHA-256、解压与签名校验，并用隔离临时目录验证 helper 替换与回滚；从已安装的 0.23.0 自动升级到下一公开版本的完整应用内替换／重启仍需在下一次发布后实际观察。完整 Swift Package / Xcode / Release 构建结果与本机安装记录按本次实际 CI、交付回执另行说明。
+响应字节预算、流式下载和流式哈希不等于整个进程的内存峰值。受控负载下的完整应用 CPU、physical footprint、GPU、I/O 峰值与十轮真实设置窗口启闭回收尚未测，不凭编译或短时渲染宣称性能合格。仓库不保留自动化测试代码或测试目标；更新行为通过构建、CI 产物验证、公开下载核对和人工升级验收确认。完整 Swift Package / Xcode / Release 构建结果与本机安装记录按每次 CI、交付回执另行说明。
 
 参考：[GitHub releases API](https://docs.github.com/en/rest/releases/releases#list-releases)、[API 请求次数限制](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-rate-limits)、[Apple Code Signing Guide](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Introduction/Introduction.html)。

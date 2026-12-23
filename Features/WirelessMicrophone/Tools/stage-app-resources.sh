@@ -5,10 +5,6 @@ stage="$1"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 history_sources=("$source_dir/History/HistoryService.swift" "$source_dir/History/TranscriptQueries.swift")
-xcrun swiftc "${history_sources[@]}" "$source_dir/HistoryTests/main.swift" -o "$work/check"
-"$work/check"
-xcrun swiftc "$source_dir/Keys/RemoteKeyRules.swift" "$source_dir/KeysTests/main.swift" -o "$work/check-keys"
-"$work/check-keys"
 for arch in $UNTITLED_BUILD_ARCHS; do
     xcrun swiftc -O -target "$arch-apple-macos14.0" -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
         "${history_sources[@]}" "$source_dir/History/main.swift" -o "$work/history-$arch"

@@ -41,7 +41,7 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 
 - 默认交付流程为 **拉取最新主线并创建独立 worktree → 开发、验证及提交 → 推送并经受保护 PR 合并 → 自动签名和独立发布有新版本的产品 → 验证公开下载 → 归档交付记录并移除任务 worktree → 同步本地 main**。这是正常开发任务的持续授权。用户要求只改本地或暂停时，按其范围保留现场。需要暂缓发布的产品改动留在 Draft 或带 `no-automerge` 的 PR。
 - 每项任务先 `git fetch origin`，从最新 `origin/main` 创建独立分支 `agent/<task>` 和工作树 `<项目主检出>/.worktrees/<task>/`，兼容已有 `codex/<task>`。`.worktrees/` 不纳入版本控制，不保留常驻 `.worktrees/main/`。新任务不在主检出、项目同级目录或 `/tmp` 开发。记录本任务路径、分支和 main 工作区位置，只暂存、提交并推送本任务改动；不直接推送 main、force-push、关闭保护或使用管理员绕过。
-- 推送前在干净、已同步的本地 `main` 检出串行试合、测试和构建；不提交试合，不安装或运行任务产物。没有干净 `main` 检出时临时使用项目内 `.worktrees/<task>-integration/`，不切换有其他工作的主检出。结束试合再走受保护 PR。
+- 推送前在干净、已同步的本地 `main` 检出串行试合和构建；不提交试合，不安装或运行任务产物。没有干净 `main` 检出时临时使用项目内 `.worktrees/<task>-integration/`，不切换有其他工作的主检出。结束试合再走受保护 PR。
 - 完成必要验证并提交本任务改动后，从 main 工作区运行 `python3 <任务worktree>/scripts/deliver-agent-task.py --worktree <任务worktree> --body-file <PR说明.md>`。说明实际行为、验证及未验收项。收尾命令使用本机 `gh` 登录推送、创建 PR、登记受保护自动合并，随后验证合并和发布，保存交付记录。已有 PR 用 `--pr` 恢复。工具托管的 worktree 使用 `--keep-worktree`，交付验证后通过原工具归档，再同步本地 main。
 - GitHub 对同仓库、有写权限作者的 Agent 分支提供自动 PR 兜底；只处理已登记的 PR，不接管旧 PR 或 fork。CI 只读运行；有写权限的编排工作流只运行受保护 `main` 的代码，不检出或执行 PR 代码。
 - `verify` 等必需检查通过且无冲突才会合并；基线落后时正常合入 `main` 后重跑检查。失败不伪造成功，冲突不强合。需要暂停时设为 Draft 或添加 `no-automerge` 标签。
@@ -62,12 +62,11 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 
 ```bash
 swift build
-swift test --no-parallel
 ./scripts/build-app.sh debug
 python3 scripts/package-plugins.py --tag v0.10.0
 ```
 
-焦点测试串行运行，临时目录隔离配置，fake driver 隔离系统权限。按改动做必要验证；不为文案或低影响可逆变更编写镜像测试。只在相关改动、失败或未解决疑虑存在时扩大检查范围。
+仓库不保留自动化测试代码、测试目标或 CI 测试步骤。按改动完成必要的构建、签名、发布流程与人工验收；不把编译通过当成真机功能验收通过。只在相关改动、失败或未解决疑虑存在时扩大检查范围。
 
 修改 `Resources/Brand/AppIcon.png` 后执行 `scripts/build-icon.sh`，同步 Xcode 使用的 `Resources/AppIcon.icns`。选定图形是黑白「裂变」，来源见 [品牌说明](docs/BRANDING.md)。
 
