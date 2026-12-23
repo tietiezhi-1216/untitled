@@ -43,6 +43,16 @@ jobs:
       !(github.event_name == 'pull_request' && github.event.action == 'closed')
       && !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main'))
     runs-on: [self-hosted, macOS, ARM64, untitled-mac]
+    env:
+      HTTP_PROXY: http://127.0.0.1:12334
+      HTTPS_PROXY: http://127.0.0.1:12334
+      ALL_PROXY: http://127.0.0.1:12334
+      http_proxy: http://127.0.0.1:12334
+      https_proxy: http://127.0.0.1:12334
+      all_proxy: http://127.0.0.1:12334
+      NO_PROXY: 127.0.0.1,localhost,::1
+      no_proxy: 127.0.0.1,localhost,::1
+      NODE_USE_ENV_PROXY: '1'
     outputs:
       host_build: ${{ steps.archive.outputs.host_build }}
     steps:
@@ -51,6 +61,13 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Proxy diagnostics (temporary)
+        run: |
+          echo "HTTP_PROXY=$HTTP_PROXY HTTPS_PROXY=$HTTPS_PROXY NODE_USE_ENV_PROXY=$NODE_USE_ENV_PROXY"
+          scutil --proxy || true
+          curl -fsS --max-time 20 -o /dev/null -w 'github: http=%{http_code} time=%{time_total}s speed=%{speed_download}\n' https://github.com
+          curl -fsS --max-time 25 -o /dev/null -w 'libwebp: http=%{http_code} size=%{size_download} time=%{time_total}s speed=%{speed_download}\n' https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+          git ls-remote https://github.com/tietiezhi-1216/untitled HEAD | head -1
       - name: Verify host and plugin version transitions
         if: ${{ github.event_name == 'pull_request' }}
         env:
