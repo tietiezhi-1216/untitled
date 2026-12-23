@@ -104,7 +104,11 @@ def plan(source, base=None):
     validate_runtime_version(source, host_version)
     host = None
     if (host_version, build) != (previous_host, previous_build) or any(map(host_path, changed)):
-        if host_number <= version_number(previous_host) or int(build) <= int(previous_build):
+        # One explicit transition from the historical numbering line to 0.1.0 is
+        # allowed; after that, versions must increase monotonically within 0.1.x.
+        resets_numbering_line = host_version == "0.1.0" and not previous_host.startswith("0.1.")
+        if (not resets_numbering_line and host_number <= version_number(previous_host)) \
+                or int(build) <= int(previous_build):
             raise ValueError("Host changes must increase both the marketing version and build number")
         host = {"tag": f"v{host_version}", "version": host_version, "build": build}
 
