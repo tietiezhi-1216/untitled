@@ -43,6 +43,12 @@ jobs:
       !(github.event_name == 'pull_request' && github.event.action == 'closed')
       && !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main'))
     runs-on: [self-hosted, macOS, ARM64, untitled-mac]
+    env:
+      HTTP_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
+      HTTPS_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
+      ALL_PROXY: ${{ vars.UNTITLED_PROXY_URL || 'http://127.0.0.1:12334' }}
+      NO_PROXY: 127.0.0.1,localhost,::1
+      NODE_USE_ENV_PROXY: '1'
     outputs:
       host_build: ${{ steps.archive.outputs.host_build }}
     steps:
