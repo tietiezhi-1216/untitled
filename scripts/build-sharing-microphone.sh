@@ -8,15 +8,28 @@ output="$(cd "$output" && pwd)"
 revision="633e0f70203edd87d320fc5a3cae901e1363aac5"
 checksum="204fdbff5ebb02fb485479be905a00f2147c6a283f40ced50c4029c4acfe8baf"
 cache="$root/.build/sharing-microphone"
-mkdir -p "$cache"
-archive="$cache/libASPL-$revision.tar.gz"
-if [[ ! -f "$archive" ]]; then
-    temporary="$(mktemp "$cache/download.XXXXXX")"
-    trap 'rm -f "${temporary:-}"' EXIT
-    curl --fail --location --retry 2 --connect-timeout 15 --max-time 120 \
-        "https://api.github.com/repos/gavv/libASPL/tarball/$revision" -o "$temporary"
-    printf '%s  %s\n' "$checksum" "$temporary" | shasum -a 256 -c -
-    mv "$temporary" "$archive"
+archive_cache="${UNTITLED_SOURCE_CACHE:-$cache}"
+mkdir -p "$cache" "$archive_cache"
+archive="$archive_cache/libASPL-$revision.tar.gz"
+verify_archive() {
+    [[ -f "$archive" && ! -L "$archive" ]] || return 1
+    local actual
+    actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+    [[ "$actual" == "$checksum" ]]
+}
+if ! verify_archive; then
+    temporary="$(mktemp "$archive_cache/download.XXXXXX")"
+    if ! curl --fail --location --retry 2 --connect-timeout 15 --max-time 120 \
+        "https://api.github.com/repos/gavv/libASPL/tarball/$revision" -o "$temporary"; then
+        rm -f "$temporary"
+        echo 'libASPL 下载失败。' >&2
+        exit 1
+    fi
+    if ! printf '%s  %s\n' "$checksum" "$temporary" | shasum -a 256 -c -; then
+        rm -f "$temporary"
+        exit 1
+    fi
+    mv -f "$temporary" "$archive"
 fi
 printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 -c -
 source="$cache/source-$revision"

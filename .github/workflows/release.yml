@@ -84,6 +84,9 @@ jobs:
     needs: [plan, verify-release]
     runs-on: [self-hosted, macOS, ARM64, untitled-mac]
     timeout-minutes: 80
+    permissions:
+      contents: read
+      actions: read
     environment: release
     env:
       SOURCE: ${{ needs.plan.outputs.source }}
@@ -101,11 +104,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UNTITLED_ADOPTED_HOST_BASELINE: ${{ vars.UNTITLED_ADOPTED_HOST_BASELINE }}
         run: python3 scripts/release_assets.py check-host --repo "$GITHUB_REPOSITORY" --source "$SOURCE" --tag "$TAG" --channel "$CHANNEL" --source-policy "$SOURCE_POLICY"
-      # Download only from the successful CI dependency in this workflow run.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ fromJSON(needs.verify-release.outputs.host_build).name }}
-          path: ${{ runner.temp }}/verified-host
+      # Reuse the verified archive on this self-hosted runner; the hash comes
+      # from the successful CI dependency and is checked again by prepare.
+      - name: Reuse local verified archive
+        id: local_handoff
+        env:
+          HOST_SHA256: ${{ fromJSON(needs.verify-release.outputs.host_build).sha256 }}
+        run: |
+          handoff_dir="$RUNNER_WORKSPACE/.untitled-release-handoff"
+          handoff="$handoff_dir/verified-host-$SOURCE-$GITHUB_RUN_ID.zip"
+          if [[ -d "$handoff_dir" && ! -L "$handoff_dir" && -f "$handoff" && ! -L "$handoff" ]] &&
+             [[ "$(/usr/bin/shasum -a 256 "$handoff" | /usr/bin/awk '{print $1}')" == "$HOST_SHA256" ]]; then
+            mkdir -p "$RUNNER_TEMP/verified-host"
+            rm -f "$RUNNER_TEMP/verified-host/Untitled.app.zip"
+            cp "$handoff" "$RUNNER_TEMP/verified-host/Untitled.app.zip"
+            echo "local=true" >> "$GITHUB_OUTPUT"
+            echo "Reused local verified archive: $handoff"
+          else
+            echo "local=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Fall back to the same-run artifact if the runner changed or the local copy is missing.
+      - name: Download verified archive fallback
+        if: ${{ steps.local_handoff.outputs.local != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ fromJSON(needs.verify-release.outputs.host_build).name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/verified-host"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir "$RUNNER_TEMP/verified-host"
       - name: Validate the verified app and load source entitlements
         env:
           HOST_SHA256: ${{ fromJSON(needs.verify-release.outputs.host_build).sha256 }}
@@ -132,6 +158,9 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+      - name: Remove local verified archive
+        if: ${{ steps.local_handoff.outputs.local == 'true' }}
+        run: rm -f "$RUNNER_WORKSPACE/.untitled-release-handoff/verified-host-$SOURCE-$GITHUB_RUN_ID.zip"
 
   publish-host:
     needs: [plan, sign-host]
