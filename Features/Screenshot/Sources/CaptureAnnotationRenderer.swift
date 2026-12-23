@@ -3,6 +3,11 @@ import CoreImage
 
 enum CaptureAnnotationRenderer {
     @MainActor private static let imageContext=CIContext()
+    @MainActor private static let fontCache: NSCache<NSString, NSFont> = {
+        let cache = NSCache<NSString, NSFont>()
+        cache.countLimit = 96
+        return cache
+    }()
     @MainActor static func path(_ mark: CaptureMark) -> CGPath {
         let path = CGMutablePath()
         guard let first = mark.points.first else { return path }
@@ -89,9 +94,13 @@ enum CaptureAnnotationRenderer {
         if !mark.text.isEmpty { label(mark.text, at:mark.captionPoint, mark:mark, centered:true, background:true) }
     }
     @MainActor static func font(_ mark: CaptureMark) -> NSFont {
-        var base = mark.style.fontName.flatMap { NSFont(name: $0, size: max(10, mark.style.fontSize)) } ?? NSFont.systemFont(ofSize: max(10, mark.style.fontSize))
+        let size = max(10, mark.style.fontSize)
+        let key = "\(mark.style.fontName ?? "")|\(size)|\(mark.style.bold)|\(mark.style.italic)" as NSString
+        if let cached = fontCache.object(forKey: key) { return cached }
+        var base = mark.style.fontName.flatMap { NSFont(name: $0, size: size) } ?? NSFont.systemFont(ofSize: size)
         if mark.style.bold { base = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask) }
         if mark.style.italic { base = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask) }
+        fontCache.setObject(base, forKey: key)
         return base
     }
     @MainActor static func labelAttributes(_ mark: CaptureMark, color: NSColor? = nil) -> [NSAttributedString.Key: Any] {

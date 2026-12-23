@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tietiezhi-1216/untitled/releases/tag/v0.1.1">下载预览版</a> ·
+  <a href="https://github.com/tietiezhi-1216/untitled/releases/tag/v0.1.2">下载预览版</a> ·
   <a href="AGENTS.md">Agent 开发入口</a> ·
   <a href="Plugins/README.md">插件文档</a> ·
   <a href="CONTRIBUTING.md">参与贡献</a>
@@ -30,14 +30,14 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。宿主�
 
 ### 下载安装
 
-下载 [Untitled v0.1.1 · macOS 安装包](https://github.com/tietiezhi-1216/untitled/releases/download/v0.1.1/Untitled-macOS-arm64-v0.1.1.zip)，解压后将 `Untitled.app` 拖入“应用程序”目录。
+下载 [Untitled v0.1.2 · macOS 安装包](https://github.com/tietiezhi-1216/untitled/releases/download/v0.1.2/Untitled-macOS-arm64-v0.1.2.zip)，解压后将 `Untitled.app` 拖入“应用程序”目录。
 
 | 下载版本 | 说明 |
 | --- | --- |
-| 版本 | [v0.1.1](https://github.com/tietiezhi-1216/untitled/releases/tag/v0.1.1) · [对应源码](https://github.com/tietiezhi-1216/untitled/tree/v0.1.1) |
+| 版本 | [v0.1.2](https://github.com/tietiezhi-1216/untitled/releases/tag/v0.1.2) · [对应源码](https://github.com/tietiezhi-1216/untitled/tree/v0.1.2) |
 | 平台 | 仅支持 macOS；当前安装包适用于 Apple Silicon（arm64），最低 macOS 14 |
 | 签名 | Developer ID 签名，启用 Hardened Runtime；已完成 Apple 公证 |
-| 校验与验收 | [SHA-256 校验文件](https://github.com/tietiezhi-1216/untitled/releases/download/v0.1.1/SHA256SUMS.txt) · [构建与发布](https://github.com/tietiezhi-1216/untitled/actions) · 真机与性能验收范围见发布说明 |
+| 校验与验收 | [SHA-256 校验文件](https://github.com/tietiezhi-1216/untitled/releases/download/v0.1.2/SHA256SUMS.txt) · [构建与发布](https://github.com/tietiezhi-1216/untitled/actions) · 真机与性能验收范围见发布说明 |
 
 录屏和系统翻译需要 macOS 15+，本地文档结构识别需要 macOS 26+。系统权限在实际使用相关功能时由用户授权。
 

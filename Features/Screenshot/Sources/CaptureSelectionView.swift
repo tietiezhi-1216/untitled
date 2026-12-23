@@ -377,6 +377,7 @@ final class CaptureSelectionPanel: NSPanel {
     private let annotationCanvas = CaptureDrawingView()
     private let selectionOutline = CaptureSelectionOverlayView()
     private let pixelPicker = CapturePixelPickerView(frame: .zero)
+    private static let sizeLabelFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     private let pixelPasteboard: NSPasteboard?
     private var infoHost: NSView?
     private var toolbarHost: NSView?
@@ -1145,7 +1146,7 @@ final class CaptureSelectionPanel: NSPanel {
             session.preparingRecording || !session.inspectorTool.hasAnnotationStyle
         for host in [infoHost,toolbarHost,modeHost,stylesHost].compactMap({ $0 }) where host.isHidden { CaptureToolbarHelpView.dismiss(in:host) }
         if let selected {
-            let labelWidth=ceil((session.sizeLabel as NSString).size(withAttributes:[.font:NSFont.monospacedDigitSystemFont(ofSize:11,weight:.regular)]).width)
+            let labelWidth=ceil((session.sizeLabel as NSString).size(withAttributes:[.font:Self.sizeLabelFont]).width)
             let infoWidth=min(max(100,labelWidth+76),max(100,visible.width-16))
             let preferredWidth = session.preparingRecording ? CaptureSelectionToolbarMetrics.recordingWidth :
                 CaptureSelectionToolbarMetrics.width(allowsAnnotations: allowsShapes, liveActionCount: session.liveActions.count)

@@ -21,6 +21,7 @@ struct CapturePinAdjustments: Codable, Equatable {
 }
 
 enum CapturePinMedia {
+    @MainActor private static let bodyFont = NSFont.systemFont(ofSize:16)
     static func safeAssetFilename(_ filename:String) -> Bool {
         let parts=filename.split(separator:".",omittingEmptySubsequences:false)
         guard parts.count==2,let id=UUID(uuidString:String(parts[0])),["gif","apng","webp","png","tiff","tif","heic"].contains(String(parts[1])) else { return false }
@@ -79,7 +80,7 @@ enum CapturePinMedia {
     }
     @MainActor static func attributed(_ text:String, html:Data?, ignore:Bool=false) -> NSAttributedString {
         if !ignore,let html,let value=try? NSAttributedString(data:html,options:[.documentType:NSAttributedString.DocumentType.html,.characterEncoding:String.Encoding.utf8.rawValue],documentAttributes:nil) { return value }
-        return NSAttributedString(string:text,attributes:[.font:NSFont.systemFont(ofSize:16),.foregroundColor:NSColor.textColor])
+        return NSAttributedString(string:text,attributes:[.font:Self.bodyFont,.foregroundColor:NSColor.textColor])
     }
     @MainActor static func card(_ text:String,html:Data?=nil,color:NSColor?=nil) throws -> CGImage {
         let value=attributed(text,html:html)
