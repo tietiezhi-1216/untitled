@@ -96,11 +96,7 @@ jobs:
       HTTP_PROXY: http://127.0.0.1:12334
       HTTPS_PROXY: http://127.0.0.1:12334
       ALL_PROXY: http://127.0.0.1:12334
-      http_proxy: http://127.0.0.1:12334
-      https_proxy: http://127.0.0.1:12334
-      all_proxy: http://127.0.0.1:12334
       NO_PROXY: 127.0.0.1,localhost,::1
-      no_proxy: 127.0.0.1,localhost,::1
       NODE_USE_ENV_PROXY: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
