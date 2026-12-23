@@ -117,6 +117,7 @@ private struct CaptionTravel {
     private let paragraph = NSMutableParagraphStyle()
     private static let leftFade = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(),
                                              colorComponents: [0, 0, 0, 1], locations: [0, 1], count: 2)!
+    private static let captionFont = NSFont.systemFont(ofSize: 15.5, weight: .medium)
     private var reveal = DictationDraftReveal(), starts: [TimeInterval?] = []
     private var slice = DictationCaptionSlice(""), travel = CaptionTravel()
     private var anchors: [CGFloat] = [], used = CGRect.zero
@@ -140,7 +141,7 @@ private struct CaptionTravel {
 
     private func shape(_ line: String) {
         storage.setAttributedString(NSAttributedString(string: line, attributes: [
-            .font: NSFont.systemFont(ofSize: 15.5, weight: .medium), .foregroundColor: NSColor.labelColor,
+            .font: Self.captionFont, .foregroundColor: NSColor.labelColor,
             .paragraphStyle: paragraph, .ligature: 0
         ]))
         manager.ensureLayout(for: container); used = manager.usedRect(for: container)

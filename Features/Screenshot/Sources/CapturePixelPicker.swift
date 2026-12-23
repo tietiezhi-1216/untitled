@@ -46,6 +46,11 @@ struct CaptureSampledPixel: Equatable {
     private static let width: CGFloat = 210
     private static let compactHeight: CGFloat = 46
     private static let expandedHeight = loupeSide + 72
+    // CoreText shapes asynchronously. Keep fixed fonts alive for the process
+    // lifetime instead of minting transient NSFont values inside every draw.
+    private static let coordinateFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    private static let valueFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+    private static let hintFont = NSFont.systemFont(ofSize: 10)
     private lazy var sampleContext: CGContext? = {
         guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return try? CaptureImage.context(width: 1, height: 1, colorSpace: sRGB)
@@ -161,15 +166,15 @@ struct CaptureSampledPixel: Equatable {
         if magnified {
             drawLoupe()
             drawText("\(pixel.x), \(pixel.y)", at: CGPoint(x: 10, y: Self.loupeSide + 12),
-                     font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular), color: .secondaryLabelColor)
+                     font: Self.coordinateFont, color: .secondaryLabelColor)
         }
         let swatch = NSBezierPath(roundedRect: CGRect(x: 10, y: rowY + 1, width: 16, height: 16), xRadius: 4, yRadius: 4)
         pixel.color.setFill()
         swatch.fill()
         NSColor.separatorColor.setStroke()
         swatch.stroke()
-        drawText(value, at: CGPoint(x: 34, y: rowY), font: .monospacedSystemFont(ofSize: 13, weight: .semibold), color: .labelColor)
-        drawText(hint, at: CGPoint(x: 10, y: rowY + 22), font: .systemFont(ofSize: 10),
+        drawText(value, at: CGPoint(x: 34, y: rowY), font: Self.valueFont, color: .labelColor)
+        drawText(hint, at: CGPoint(x: 10, y: rowY + 22), font: Self.hintFont,
                  color: feedback == .failed ? .systemRed : .secondaryLabelColor)
     }
 

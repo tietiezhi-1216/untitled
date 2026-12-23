@@ -16,6 +16,7 @@ struct CapturePinSurface: NSViewRepresentable {
         var id:UUID?
         var image:CGImage?
         var mouseSettings = CapturePinMouseSettings.shared
+        private static let hintFont = NSFont.systemFont(ofSize: 10)
         private var anchor:CGPoint?
         private var selecting=false
         private var dragText=false
@@ -63,7 +64,7 @@ struct CapturePinSurface: NSViewRepresentable {
             guard let image else { return }
             if textScroll != nil || formulaView?.isHidden == false {
                 NSColor.windowBackgroundColor.setFill();bounds.fill()
-                ("拖动此处移动贴图" as NSString).draw(at:CGPoint(x:8,y:3),withAttributes:[.font:NSFont.systemFont(ofSize:10),.foregroundColor:NSColor.secondaryLabelColor]);return
+                ("拖动此处移动贴图" as NSString).draw(at:CGPoint(x:8,y:3),withAttributes:[.font:Self.hintFont,.foregroundColor:NSColor.secondaryLabelColor]);return
             }
             let source=viewport
             let crop=image.cropping(to:CGRect(x:source.minX*CGFloat(image.width),y:source.minY*CGFloat(image.height),width:source.width*CGFloat(image.width),height:source.height*CGFloat(image.height))) ?? image
