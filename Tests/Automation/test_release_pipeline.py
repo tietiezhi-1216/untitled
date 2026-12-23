@@ -104,6 +104,38 @@ class ReleasePlanTests(GitFixture):
         self.assertEqual(result["host"], {"tag": "v1.0.1", "version": "1.0.1", "build": "2"})
         self.assertEqual(result["plugins"][0]["minimum"], "1.0.1")
 
+    def test_legacy_numbering_line_can_reset_to_0_1_0_with_higher_build(self):
+        self.host("0.25.0", "223")
+        self.commit()
+        self.host("0.1.0", "224")
+        with patch.object(release_plan, "manifests", return_value={}):
+            result = self.plan()
+            self.assertEqual(result["host"], {"tag": "v0.1.0", "version": "0.1.0", "build": "224"})
+
+            self.host("0.1.1", "225")
+            result = self.plan()
+            self.assertEqual(result["host"], {"tag": "v0.1.1", "version": "0.1.1", "build": "225"})
+
+    def test_version_reset_requires_increasing_build_number(self):
+        self.host("0.25.0", "223")
+        self.commit()
+        self.host("0.1.0", "223")
+        with self.assertRaisesRegex(ValueError, "increase both the marketing version and build number"):
+            self.plan()
+
+    def test_0_1_line_cannot_reset_or_repeat_0_1_0(self):
+        self.host("0.1.2", "5")
+        self.commit()
+        self.host("0.1.1", "6")
+        with self.assertRaisesRegex(ValueError, "increase both the marketing version and build number"):
+            self.plan()
+        self.git(self.main, "reset", "-q", "--hard", "HEAD~1")
+        self.host("0.1.1", "6")
+        self.commit()
+        self.host("0.1.0", "7")
+        with self.assertRaisesRegex(ValueError, "increase both the marketing version and build number"):
+            self.plan()
+
     def test_native_source_moved_to_plugin_directory_still_requires_host_version(self):
         self.write("Plugins/example/Sources/Example.swift", "struct Example {}\n")
         with self.assertRaisesRegex(ValueError, "both the marketing version and build number"):
