@@ -109,13 +109,14 @@ def validate_host(path, entries):
         )
 
 
-def load(path):
+def load(path, check_host=True):
     if path.stat().st_size > MAX_BYTES:
         raise ValueError(f"file exceeds {MAX_BYTES} bytes")
     with path.open(encoding="utf-8") as source:
         payload = json.load(source)
     entries = validate(payload)
-    validate_host(path, entries)
+    if check_host:
+        validate_host(path, entries)
     return payload, entries
 
 
@@ -152,7 +153,7 @@ def main():
     if args.check and args.add:
         parser.error("Choose either --check or --add")
     try:
-        payload, entries = load(args.path)
+        payload, entries = load(args.path, check_host=not args.add)
         if args.add:
             missing = [name for name in ("version", "build", "date", "title") if not getattr(args, name)]
             if missing or not args.change:
