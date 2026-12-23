@@ -256,7 +256,7 @@ struct SettingsWorkspaceView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject var permissions: HostPermissionCenter
     var showsHeader: Bool = true
-    @StateObject private var softwareUpdate = HostSoftwareUpdate()
+    @ObservedObject var softwareUpdate: HostSoftwareUpdate
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     @AppStorage("pageTransitionStyle") private var transitionStyle: PageTransitionStyle = .fade
 
@@ -348,9 +348,5 @@ struct SettingsWorkspaceView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .panelUnifiedOverlayScrollbar()
-        .onAppear {
-            softwareUpdate.prepareForQuit = { [weak store] in await store?.prepareForQuit() ?? true }
-            softwareUpdate.restoreAfterQuitFailed = { [weak store] in store?.cancelPreparedQuit() }
-        }
     }
 }

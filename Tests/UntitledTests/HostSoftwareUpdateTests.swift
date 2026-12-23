@@ -613,6 +613,342 @@ struct HostSoftwareUpdateTests {
         print("Verified public host release download and signature: \(release.version)")
     }
 
+    @Test func backgroundUpdatesCheckAutomaticallyDownloadAndInstallOnlyAfterOneClick() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prepared = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: root.appendingPathComponent("work/Untitled.app"),
+            workDirectory: root.appendingPathComponent("work")
+        )
+        let checker = ControlledChecker()
+        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [
+            .init(phase: .checksum, completedBytes: 0, totalBytes: 0),
+            .init(phase: .archive, completedBytes: 50, totalBytes: 100),
+        ])
+        let installer = RecordingInstaller()
+        let context = installContext(root: root)
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: installer, installAvailability: .available(context)
+        )
+        var quitCalls = 0, terminateCalls = 0
+        model.prepareForQuit = { quitCalls += 1; return true }
+        model.terminateApplication = { terminateCalls += 1 }
+
+        model.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        #expect(model.isChecking)
+        #expect(!model.hasUpdatePrompt)
+
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer.calls.count == 1 })
+        #expect(await wait { model.installState == .preparing(phase: .archive, fraction: 0.5) })
+        #expect(model.preparedVersion == nil && model.hasUpdatePrompt)
+        #expect(await installer.calls.isEmpty && terminateCalls == 0 && quitCalls == 0)
+
+        await preparer.finish(.success(prepared))
+        #expect(await wait { model.preparedVersion == "0.14.0" && model.installState == .idle })
+        #expect(model.installStatus == nil && model.installError == nil && model.isUpdatePrepared)
+        #expect(await installer.calls.isEmpty && terminateCalls == 0 && quitCalls == 0)
+
+        // One click installs the already prepared update without downloading again.
+        model.installUpdate()
+        #expect(await wait { await installer.calls.count == 1 && terminateCalls == 1 })
+        #expect(quitCalls == 1)
+        #expect(await preparer.calls.count == 1)
+        let call = try #require(await installer.calls.first)
+        #expect(call.prepared == prepared && call.context == context)
+        #expect(model.preparedVersion == nil && model.installState == .installing)
+        #expect(await preparer.discarded.isEmpty)
+        model.prepareForTermination()
+        #expect(model.installState == .installing)
+    }
+
+    @Test func manualCheckKeepsExplicitDownloadAndInstallClick() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prepared = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: root.appendingPathComponent("work/Untitled.app"),
+            workDirectory: root.appendingPathComponent("work")
+        )
+        let checker = ControlledChecker()
+        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [])
+        let installer = RecordingInstaller()
+        let context = installContext(root: root)
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: installer, installAvailability: .available(context)
+        )
+        var quitCalls = 0, terminateCalls = 0
+        model.prepareForQuit = { quitCalls += 1; return true }
+        model.terminateApplication = { terminateCalls += 1 }
+
+        model.check()
+        #expect(await wait { await checker.calls == 1 })
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { !model.isChecking && model.report != nil })
+        #expect(model.preparedVersion == nil && model.installState == .idle && model.hasUpdatePrompt)
+        #expect(await preparer.calls.isEmpty)
+
+        model.installUpdate()
+        #expect(await wait { await preparer.calls.count == 1 })
+        #expect(await wait { model.installState == .preparing(phase: .checksum, fraction: nil) })
+        await preparer.finish(.success(prepared))
+        #expect(await wait { await installer.calls.count == 1 && terminateCalls == 1 })
+        #expect(quitCalls == 1 && model.installState == .installing)
+        #expect(await preparer.discarded.isEmpty)
+    }
+
+    @Test func backgroundUpdateLoopUsesConfiguredIntervalAndDoesNotStartOnUnavailableRuntime() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let interval = Duration.seconds(1234)
+        let durations = DurationRecorder()
+        struct StopLoop: Error {}
+        let checker = ControlledChecker()
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            installAvailability: .available(installContext(root: root)),
+            backgroundCheckInterval: interval
+        ) { duration in
+            await durations.record(duration)
+            throw StopLoop()
+        }
+        model.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        #expect(model.isChecking)
+        await checker.finish(0, result: .success(.unpublished))
+        #expect(await wait { await durations.values == [interval] })
+        #expect(!model.isChecking && model.report == .unpublished)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await checker.calls == 1)
+
+        let unavailableChecker = ControlledChecker()
+        let unavailable = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: unavailableChecker,
+            installAvailability: .unavailable("开发构建")
+        )
+        unavailable.startBackgroundUpdates()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(await unavailableChecker.calls == 0)
+        #expect(!unavailable.isChecking && unavailable.report == nil && !unavailable.hasUpdatePrompt)
+    }
+
+    @Test func backgroundPreparationFailureOffersRetryAndRetryInstalls() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prepared = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: root.appendingPathComponent("work/Untitled.app"),
+            workDirectory: root.appendingPathComponent("work")
+        )
+        let checker = ControlledChecker()
+        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [])
+        let installer = RecordingInstaller()
+        let context = installContext(root: root)
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: installer, installAvailability: .available(context)
+        )
+        var quitCalls = 0, terminateCalls = 0
+        model.prepareForQuit = { quitCalls += 1; return true }
+        model.terminateApplication = { terminateCalls += 1 }
+
+        model.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer.calls.count == 1 })
+        await preparer.finish(.failure(HostUpdateInstallError.downloadFailed))
+        #expect(await wait { model.installState == .idle && model.installError != nil })
+        #expect(model.preparedVersion == nil && model.hasUpdatePrompt)
+        #expect(await installer.calls.isEmpty && terminateCalls == 0 && quitCalls == 0)
+
+        model.installUpdate()
+        #expect(await wait { await preparer.calls.count == 2 })
+        #expect(model.installError == nil && model.installState == .preparing(phase: .checksum, fraction: nil))
+        await preparer.finish(.success(prepared))
+        #expect(await wait { await installer.calls.count == 1 && terminateCalls == 1 })
+        #expect(quitCalls == 1 && model.installState == .installing)
+    }
+
+    @Test func cancelingBackgroundPreparationCleansUpWithoutInstallingOrError() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let checker = ControlledChecker()
+        let preparer = SleepingPreparer()
+        let installer = RecordingInstaller()
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: installer,
+            installAvailability: .available(installContext(root: root))
+        )
+        var terminateCalls = 0
+        model.terminateApplication = { terminateCalls += 1 }
+        model.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer.calls == 1 })
+        #expect(await wait { model.installState == .preparing(phase: .archive, fraction: 0.5) })
+        model.cancelInstall()
+        #expect(model.isCancellingInstall)
+        #expect(await wait { !model.isPreparingUpdate && !model.isCancellingInstall && model.installState == .idle })
+        #expect(model.installError == nil && model.preparedVersion == nil)
+        #expect(await installer.calls.isEmpty && terminateCalls == 0)
+        #expect(model.hasUpdatePrompt)
+    }
+
+    @Test func newerCheckReportDiscardsPreparedUpdateWhileSameReportKeepsIt() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prepared = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: root.appendingPathComponent("work/Untitled.app"),
+            workDirectory: root.appendingPathComponent("work")
+        )
+        let checker = ControlledChecker()
+        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [])
+        let installer = RecordingInstaller()
+        let context = installContext(root: root)
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: installer, installAvailability: .available(context)
+        )
+
+        model.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer.calls.count == 1 })
+        await preparer.finish(.success(prepared))
+        #expect(await wait { model.preparedVersion == "0.14.0" && model.installState == .idle })
+
+        model.check()
+        #expect(await wait { await checker.calls == 2 })
+        await checker.finish(1, result: .success(.release(installableRelease())))
+        #expect(await wait { !model.isChecking })
+        #expect(model.preparedVersion == "0.14.0")
+        #expect(await preparer.discarded.isEmpty)
+
+        model.check()
+        #expect(await wait { await checker.calls == 3 })
+        await checker.finish(2, result: .success(.release(installableRelease("0.15.0"))))
+        #expect(await wait { !model.isChecking && model.preparedVersion == nil })
+        #expect(await wait { await preparer.discarded == [prepared] })
+        #expect(model.installState == .idle && model.installError == nil)
+        #expect(await installer.calls.isEmpty)
+    }
+
+    @Test func terminationCleanupRemovesPreparedUpdateAndDeinitHasNoRetainCycle() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let work = root.appendingPathComponent("work", isDirectory: true)
+        try FileManager.default.createDirectory(at: work.appendingPathComponent("extracted/Untitled.app"), withIntermediateDirectories: true)
+        try Data([0x01]).write(to: work.appendingPathComponent("marker"))
+        let prepared = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: work.appendingPathComponent("extracted/Untitled.app"),
+            workDirectory: work
+        )
+        let checker = ControlledChecker()
+        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [])
+        let installer = RecordingInstaller()
+        let context = installContext(root: root)
+
+        var model: HostSoftwareUpdate? = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: installer, installAvailability: .available(context)
+        )
+        weak var weakModel = model
+        model?.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer.calls.count == 1 })
+        await preparer.finish(.success(prepared))
+        #expect(await wait { model?.preparedVersion == "0.14.0" })
+        #expect(FileManager.default.fileExists(atPath: work.path))
+
+        model = nil
+        #expect(weakModel == nil)
+        #expect(!FileManager.default.fileExists(atPath: work.path))
+        #expect(await preparer.discarded.isEmpty)
+
+        let work2 = root.appendingPathComponent("work2", isDirectory: true)
+        try FileManager.default.createDirectory(at: work2.appendingPathComponent("extracted/Untitled.app"), withIntermediateDirectories: true)
+        let prepared2 = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: work2.appendingPathComponent("extracted/Untitled.app"),
+            workDirectory: work2
+        )
+        let checker2 = ControlledChecker()
+        let preparer2 = InstallationPreparer(result: .success(prepared2), waitsForFinish: true, progress: [])
+        let model2 = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker2,
+            preparer: preparer2, installer: installer, installAvailability: .available(context)
+        )
+        model2.startBackgroundUpdates()
+        #expect(await wait { await checker2.calls == 1 })
+        await checker2.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer2.calls.count == 1 })
+        await preparer2.finish(.success(prepared2))
+        #expect(await wait { model2.preparedVersion == "0.14.0" })
+        #expect(FileManager.default.fileExists(atPath: work2.path))
+        model2.prepareForTermination()
+        #expect(model2.preparedVersion == nil)
+        #expect(!FileManager.default.fileExists(atPath: work2.path))
+        #expect(!model2.isChecking && !model2.isPreparingUpdate)
+    }
+
+    @Test func updatePromptBarRendersForAvailableAndPreparedUpdates() async throws {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prepared = HostPreparedUpdate(
+            version: "0.14.0",
+            appURL: root.appendingPathComponent("work/Untitled.app"),
+            workDirectory: root.appendingPathComponent("work")
+        )
+        let checker = ControlledChecker()
+        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [])
+        let model = HostSoftwareUpdate(
+            installed: .init(version: "0.13.0", build: "46"), client: checker,
+            preparer: preparer, installer: RecordingInstaller(),
+            installAvailability: .available(installContext(root: root))
+        )
+        model.startBackgroundUpdates()
+        #expect(await wait { await checker.calls == 1 })
+        await checker.finish(0, result: .success(.release(installableRelease())))
+        #expect(await wait { await preparer.calls.count == 1 })
+        await preparer.finish(.success(prepared))
+        #expect(await wait { model.preparedVersion == "0.14.0" })
+
+        let view = NSHostingView(rootView: HostUpdatePrompt(update: model).frame(width: 430))
+        view.frame = CGRect(x: 0, y: 0, width: 430, height: 80)
+        view.layoutSubtreeIfNeeded()
+        let fitting = view.fittingSize
+        #expect(fitting.height > 0 && fitting.width > 0)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        #expect(bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
+        if let path = ProcessInfo.processInfo.environment["UNTITLED_HOST_UPDATE_PREVIEW_DIR"] {
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for (name, appearanceName, scheme) in [("prompt-ready-light", NSAppearance.Name.aqua, ColorScheme.light),
+                                                   ("prompt-ready-dark", NSAppearance.Name.darkAqua, ColorScheme.dark)] {
+                let preview = NSHostingView(rootView: HostUpdatePrompt(update: model)
+                    .frame(width: 430).environment(\.colorScheme, scheme))
+                let appearance = try #require(NSAppearance(named: appearanceName))
+                preview.appearance = appearance
+                preview.frame = CGRect(x: 0, y: 0, width: 430, height: 80)
+                try await Task.sleep(for: .milliseconds(30))
+                preview.layoutSubtreeIfNeeded()
+                let rendered = try #require(preview.bitmapImageRepForCachingDisplay(in: preview.bounds))
+                appearance.performAsCurrentDrawingAppearance { preview.cacheDisplay(in: preview.bounds, to: rendered) }
+                try #require(rendered.representation(using: .png, properties: [:]))
+                    .write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
+            }
+        }
+    }
+
     private func release(_ version: String, archive: Bool = true, notes: String = "Changes",
                          installation: HostUpdateInstallation? = nil) -> HostSoftwareRelease {
         .init(version: version, title: version, notes: notes, notesTruncated: false, publishedAt: nil,
@@ -711,6 +1047,10 @@ struct HostSoftwareUpdateTests {
         var requests: [URLRequest] = []
         var limits: [Int] = []
         func record(_ request: URLRequest, limit: Int) { requests.append(request); limits.append(limit) }
+    }
+    private actor DurationRecorder {
+        private(set) var values: [Duration] = []
+        func record(_ duration: Duration) { values.append(duration) }
     }
     private actor ControlledChecker: HostUpdateChecking {
         private var pending: [CheckedContinuation<HostUpdateReport, any Error>?] = []

@@ -21,11 +21,13 @@ struct MainWindowView: View {
     @ViewState private var contentOpacity: Double = 1
     @ViewState private var fadeTask: Task<Void, Never>?
     let modules: AppModules
+    @ObservedObject var softwareUpdate: HostSoftwareUpdate
 
-    init(selection: Binding<WorkspaceDestination>, modules: AppModules) {
+    init(selection: Binding<WorkspaceDestination>, modules: AppModules, softwareUpdate: HostSoftwareUpdate) {
         self._selection = selection
         self._displayedSelection = ViewState(wrappedValue: selection.wrappedValue)
         self.modules = modules
+        self.softwareUpdate = softwareUpdate
     }
 
     private var effectiveTransition: PageTransitionStyle {
@@ -90,7 +92,15 @@ struct MainWindowView: View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
                 floatingIconRail
-                detailWorkspace
+                VStack(spacing: 0) {
+                    detailWorkspace
+                    if softwareUpdate.hasUpdatePrompt {
+                        HostUpdatePrompt(update: softwareUpdate)
+                            .padding(.horizontal, PanelLayout.contentInset)
+                            .padding(.top, 4)
+                            .padding(.bottom, PanelLayout.contentVerticalInset)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .ignoresSafeArea(.all, edges: .top)
@@ -285,7 +295,7 @@ struct MainWindowView: View {
         case .permissions:
             PermissionsWorkspaceView(permissions: store.permissions)
         case .settings:
-            SettingsWorkspaceView(permissions: store.permissions)
+            SettingsWorkspaceView(permissions: store.permissions, softwareUpdate: softwareUpdate)
         }
     }
 }

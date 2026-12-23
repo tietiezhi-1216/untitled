@@ -45,9 +45,13 @@ package struct HostSoftwareUpdateView: View {
                         .accessibilityIdentifier("host.update.installing")
                 } else if let page = release?.downloadPage(for: update.installed) {
                     if update.canInstallAutomatically, release?.installPackage(for: update.installed) != nil {
-                        Button(update.installError == nil ? "下载并更新" : "重试更新") { update.installUpdate() }
-                            .buttonStyle(.borderedProminent)
-                            .accessibilityIdentifier("host.update.install")
+                        Button(update.isUpdatePrepared ? "安装并重启"
+                               : (update.installError == nil ? "下载并更新" : "重试更新")) {
+                            update.installUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(update.isChecking)
+                        .accessibilityIdentifier("host.update.install")
                         if update.installError != nil {
                             Link("前往下载", destination: page)
                                 .accessibilityIdentifier("host.update.downloadPage")
@@ -83,18 +87,20 @@ package struct HostSoftwareUpdateView: View {
         .frame(maxWidth: .infinity)
         .accessibilityIdentifier("host.softwareUpdate")
         .onChange(of: update.report) { _, _ in showingNotes = false }
-        .onDisappear { update.cancel(); update.cancelInstall(); showingNotes = false }
+        .onDisappear { showingNotes = false }
     }
 
     private var release: HostSoftwareRelease? {
-        guard !update.isChecking, update.message == nil, let report = update.report,
+        guard !update.isChecking, let report = update.report,
               case .release(let release) = report else { return nil }
+        if update.message != nil && !update.isUpdatePrepared { return nil }
         return release
     }
     private var summary: String {
         if update.isChecking { return update.isCancelling ? "正在取消…" : "正在检查更新…" }
         if let status = update.installStatus { return status }
         if let error = update.installError { return error }
+        if let version = update.preparedVersion { return "新版本 \(version) 已下载并验证，可安装并重启。" }
         if let message = update.message { return message }
         guard let report = update.report else { return "" }
         switch report {
