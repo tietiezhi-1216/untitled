@@ -2,6 +2,16 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "version": "0.1.6",
+      "build": "230",
+      "date": "2026-12-23",
+      "title": "发布构建缓存与可信 PR 守卫",
+      "changes": [
+        "发布验证和所有者手动派发复用受信任的 SwiftPM 与原生 helper 缓存，PR 构建保持干净工作区。",
+        "自托管 macOS CI 仅允许同仓库 OWNER / MEMBER / COLLABORATOR 的 PR，fork 与外部 PR 跳过且不接触运行器或发布缓存。"
+      ]
+    },
+    {
       "version": "0.1.5",
       "build": "229",
       "date": "2026-12-23",
