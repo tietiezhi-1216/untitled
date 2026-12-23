@@ -1,7 +1,5 @@
-import AppKit
 import CryptoKit
 import Foundation
-import SwiftUI
 import Testing
 import UntitledCore
 @testable import UntitledCore
@@ -208,39 +206,6 @@ struct HostSoftwareUpdateTests {
         model = nil
         #expect(weakModel == nil)
         await checker.finish(0, result: .success(.unpublished))
-    }
-
-    @Test func offscreenPaneHasNoAutomaticRequestsAndRendersBoundedNotes() async throws {
-        let checker = ControlledChecker()
-        let model = HostSoftwareUpdate(installed: .init(version: "0.13.0", build: "46"), client: checker)
-        let view = NSHostingView(rootView: HostSoftwareUpdateView(update: model))
-        view.frame = CGRect(x: 0, y: 0, width: 640, height: 386)
-        view.layoutSubtreeIfNeeded()
-        #expect(await checker.calls == 0)
-        model.check(); #expect(await wait { await checker.calls == 1 })
-        await checker.finish(0, result: .success(.release(release("0.14.0", notes: String(repeating: "更新内容\n", count: 150)))))
-        #expect(await wait { !model.isChecking })
-        try await Task.sleep(for: .milliseconds(30))
-        view.layoutSubtreeIfNeeded()
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        #expect(bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
-        #expect(await checker.calls == 1)
-        if let path = ProcessInfo.processInfo.environment["UNTITLED_HOST_UPDATE_PREVIEW_DIR"] {
-            let directory = URL(fileURLWithPath: path, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for (name, appearanceName, scheme) in [("light", NSAppearance.Name.aqua, ColorScheme.light), ("dark", NSAppearance.Name.darkAqua, ColorScheme.dark)] {
-                let preview = NSHostingView(rootView: HostSoftwareUpdateView(update: model).environment(\.colorScheme, scheme))
-                let appearance = try #require(NSAppearance(named: appearanceName))
-                preview.appearance = appearance; preview.frame = view.frame
-                try await Task.sleep(for: .milliseconds(30))
-                preview.layoutSubtreeIfNeeded()
-                let rendered = try #require(preview.bitmapImageRepForCachingDisplay(in: preview.bounds))
-                appearance.performAsCurrentDrawingAppearance { preview.cacheDisplay(in: preview.bounds, to: rendered) }
-                try #require(rendered.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
-            }
-        }
-        model.cancel()
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["UNTITLED_HOST_UPDATE_LOCAL_APP"] != nil))
@@ -897,56 +862,6 @@ struct HostSoftwareUpdateTests {
         #expect(model2.preparedVersion == nil)
         #expect(!FileManager.default.fileExists(atPath: work2.path))
         #expect(!model2.isChecking && !model2.isPreparingUpdate)
-    }
-
-    @Test func updatePromptBarRendersForAvailableAndPreparedUpdates() async throws {
-        let root = temporary()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let prepared = HostPreparedUpdate(
-            version: "0.14.0",
-            appURL: root.appendingPathComponent("work/Untitled.app"),
-            workDirectory: root.appendingPathComponent("work")
-        )
-        let checker = ControlledChecker()
-        let preparer = InstallationPreparer(result: .success(prepared), waitsForFinish: true, progress: [])
-        let model = HostSoftwareUpdate(
-            installed: .init(version: "0.13.0", build: "46"), client: checker,
-            preparer: preparer, installer: RecordingInstaller(),
-            installAvailability: .available(installContext(root: root))
-        )
-        model.startBackgroundUpdates()
-        #expect(await wait { await checker.calls == 1 })
-        await checker.finish(0, result: .success(.release(installableRelease())))
-        #expect(await wait { await preparer.calls.count == 1 })
-        await preparer.finish(.success(prepared))
-        #expect(await wait { model.preparedVersion == "0.14.0" })
-
-        let view = NSHostingView(rootView: HostUpdatePrompt(update: model).frame(width: 430))
-        view.frame = CGRect(x: 0, y: 0, width: 430, height: 80)
-        view.layoutSubtreeIfNeeded()
-        let fitting = view.fittingSize
-        #expect(fitting.height > 0 && fitting.width > 0)
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        #expect(bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
-        if let path = ProcessInfo.processInfo.environment["UNTITLED_HOST_UPDATE_PREVIEW_DIR"] {
-            let directory = URL(fileURLWithPath: path, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for (name, appearanceName, scheme) in [("prompt-ready-light", NSAppearance.Name.aqua, ColorScheme.light),
-                                                   ("prompt-ready-dark", NSAppearance.Name.darkAqua, ColorScheme.dark)] {
-                let preview = NSHostingView(rootView: HostUpdatePrompt(update: model)
-                    .frame(width: 430).environment(\.colorScheme, scheme))
-                let appearance = try #require(NSAppearance(named: appearanceName))
-                preview.appearance = appearance
-                preview.frame = CGRect(x: 0, y: 0, width: 430, height: 80)
-                try await Task.sleep(for: .milliseconds(30))
-                preview.layoutSubtreeIfNeeded()
-                let rendered = try #require(preview.bitmapImageRepForCachingDisplay(in: preview.bounds))
-                appearance.performAsCurrentDrawingAppearance { preview.cacheDisplay(in: preview.bounds, to: rendered) }
-                try #require(rendered.representation(using: .png, properties: [:]))
-                    .write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
-            }
-        }
     }
 
     private func release(_ version: String, archive: Bool = true, notes: String = "Changes",

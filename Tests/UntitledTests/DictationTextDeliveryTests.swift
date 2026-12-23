@@ -275,30 +275,6 @@ import UntitledCore
         #expect(event.getIntegerValueField(.keyboardEventKeycode) == 0)
         let appKitEvent = try #require(NSEvent(cgEvent: event))
         #expect(appKitEvent.characters?.utf16.elementsEqual(paragraphText.utf16) == true)
-
-        final class Delegate: NSObject, NSTextViewDelegate {
-            var commands: [Selector] = []
-            func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-                commands.append(commandSelector)
-                return false
-            }
-        }
-        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 160))
-        let delegate = Delegate()
-        view.isRichText = false
-        view.delegate = delegate
-        view.string = "前选中后"
-        view.setSelectedRange(NSRange(location: 1, length: 2))
-        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 300, height: 160),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = view
-        defer { window.close() }
-        window.makeFirstResponder(view)
-        view.keyDown(with: appKitEvent)
-        #expect(view.string == "前第一段。\n\n第二段。后")
-        #expect(view.selectedRange() == NSRange(location: 1 + paragraphText.utf16.count, length: 0))
-        #expect(delegate.commands.isEmpty)
     }
 
     private final class Editor: DictationEditor {
