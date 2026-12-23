@@ -173,9 +173,10 @@ struct MainWindowHeaderScrollTests {
             @State var selection: WorkspaceDestination
             let modules: AppModules
             let store: AppStore
+            let softwareUpdate: HostSoftwareUpdate
 
             var body: some View {
-                MainWindowView(selection: $selection, modules: modules)
+                MainWindowView(selection: $selection, modules: modules, softwareUpdate: softwareUpdate)
                     .environmentObject(store)
             }
         }
@@ -191,7 +192,8 @@ struct MainWindowHeaderScrollTests {
 
         for destination in destinations {
             let (window, root) = try await mountInWindow(
-                MainWindowHarness(selection: destination, modules: modules, store: store)
+                MainWindowHarness(selection: destination, modules: modules, store: store,
+                                  softwareUpdate: HostSoftwareUpdate())
             )
             defer { window.contentView = nil; window.close() }
 

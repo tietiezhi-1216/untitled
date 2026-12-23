@@ -94,7 +94,8 @@ protocol HostUpdateChecking: Sendable {
     func check() async throws -> HostUpdateReport
 }
 
-/// Manual metadata requests and on-demand update downloads. No credentials, cookies, polling or background work.
+/// Ephemeral metadata requests and update downloads. No credentials or cookies are attached.
+/// Scheduling and on-demand preparation live in `HostSoftwareUpdate`.
 struct HostUpdateClient: HostUpdateChecking {
     static let maximumBytes = 4 * 1024 * 1024
     private static let pageSize = 100
@@ -303,6 +304,7 @@ enum HostUpdateInstallState: Equatable, Sendable {
     @Published private(set) var installState: HostUpdateInstallState = .idle
     @Published private(set) var installError: String?
     @Published private(set) var isCancellingInstall = false
+    @Published private(set) var preparedVersion: String?
     package var prepareForQuit: @MainActor () async -> Bool = { true }
     package var restoreAfterQuitFailed: @MainActor () -> Void = {}
     package var terminateApplication: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
@@ -310,8 +312,13 @@ enum HostUpdateInstallState: Equatable, Sendable {
     private let preparer: any HostUpdatePreparing
     private let installer: any HostUpdateInstalling
     private let installAvailability: HostUpdateInstallAvailability
+    private let backgroundCheckInterval: Duration
+    private let backgroundCheckSleep: @MainActor (Duration) async throws -> Void
     private var task: Task<Void, Never>?
     private var installTask: Task<Void, Never>?
+    private var backgroundTask: Task<Void, Never>?
+    private var preparedUpdate: HostPreparedUpdate?
+    private var preparedRelease: HostSoftwareRelease?
     private var generation: UInt64 = 0
 
     package convenience init() {
@@ -322,22 +329,31 @@ enum HostUpdateInstallState: Equatable, Sendable {
          client: any HostUpdateChecking = HostUpdateClient(),
          preparer: any HostUpdatePreparing = HostUpdatePreparer(),
          installer: any HostUpdateInstalling = HostUpdateInstaller(),
-         installAvailability: HostUpdateInstallAvailability? = nil) {
+         installAvailability: HostUpdateInstallAvailability? = nil,
+         backgroundCheckInterval: Duration = .seconds(6 * 60 * 60),
+         backgroundCheckSleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.installed = installed
         self.client = client
         self.preparer = preparer
         self.installer = installer
         self.installAvailability = installAvailability ?? .current()
+        self.backgroundCheckInterval = backgroundCheckInterval
+        self.backgroundCheckSleep = backgroundCheckSleep
     }
     deinit {
+        backgroundTask?.cancel()
         task?.cancel()
         installTask?.cancel()
+        if let preparedUpdate {
+            try? FileManager.default.removeItem(at: preparedUpdate.workDirectory)
+        }
     }
 
     var canInstallAutomatically: Bool { installAvailability.context != nil }
     var installUnavailableReason: String? { installAvailability.unavailableReason }
     var isPreparingUpdate: Bool { installState.isPreparing }
     var isInstallingUpdate: Bool { installState == .installing }
+    var isUpdatePrepared: Bool { preparedVersion != nil }
     var installFraction: Double? {
         guard case .preparing(let phase, let fraction) = installState, phase == .archive else { return nil }
         return fraction
@@ -359,26 +375,126 @@ enum HostUpdateInstallState: Equatable, Sendable {
         case .installing: return "正在安装并重启…"
         }
     }
+    var availableRelease: HostSoftwareRelease? {
+        guard case .release(let release) = report, release.compare(to: installed) == .newer else { return nil }
+        return release
+    }
+    package var hasUpdatePrompt: Bool {
+        if isPreparingUpdate || isInstallingUpdate || preparedVersion != nil { return true }
+        return availableRelease?.hasCompatibleArchive == true
+    }
+
+    /// Starts background metadata checks for installed, auto-updatable Developer ID builds.
+    /// The first check runs immediately; later checks repeat at `backgroundCheckInterval`.
+    package func startBackgroundUpdates() {
+        guard installAvailability.context != nil, backgroundTask == nil else { return }
+        let interval = backgroundCheckInterval
+        let sleep = backgroundCheckSleep
+        backgroundTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                if let check = self?.beginCheck(autoPrepare: true) {
+                    await check.value
+                }
+                if Task.isCancelled { return }
+                guard self != nil else { return }
+                do { try await sleep(interval) } catch { return }
+            }
+        }
+    }
+
+    /// Stops background work and removes a pre-downloaded update when the app terminates
+    /// normally. During an in-app install the staged helper owns replacement and cleanup.
+    package func prepareForTermination() {
+        backgroundTask?.cancel()
+        backgroundTask = nil
+        guard installState != .installing else { return }
+        task?.cancel()
+        task = nil
+        isChecking = false
+        isCancelling = false
+        if installState.isPreparing {
+            installTask?.cancel()
+            installTask = nil
+            installState = .idle
+            isCancellingInstall = false
+        }
+        generation &+= 1
+        removePreparedUpdateImmediately()
+    }
 
     func check() {
-        guard task == nil, installTask == nil, installState == .idle else { return }
+        _ = beginCheck(autoPrepare: false)
+    }
+
+    @discardableResult
+    private func beginCheck(autoPrepare: Bool) -> Task<Void, Never>? {
+        guard task == nil, installTask == nil, installState == .idle else { return nil }
         generation &+= 1
         let expected = generation, client = client
-        isChecking = true; isCancelling = false; message = nil; installError = nil
-        task = Task { @MainActor [weak self] in
+        isChecking = true; isCancelling = false
+        if !autoPrepare { message = nil; installError = nil }
+        let newTask = Task { @MainActor [weak self] in
             do {
                 let report = try await client.check()
                 try Task.checkCancellation()
                 guard let self, self.generation == expected else { return }
-                self.report = report; self.checkedAt = Date(); self.isChecking = false; self.isCancelling = false; self.task = nil
+                self.message = nil
+                self.apply(report)
+                self.isChecking = false; self.isCancelling = false; self.task = nil
+                if autoPrepare { self.startAutomaticPreparationIfAvailable() }
             } catch {
                 guard let self, self.generation == expected else { return }
                 self.isChecking = false; self.isCancelling = false; self.task = nil
                 if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
-                self.message = (error as? HostUpdateError)?.errorDescription ?? HostUpdateError.network.errorDescription
+                if !autoPrepare {
+                    self.message = (error as? HostUpdateError)?.errorDescription ?? HostUpdateError.network.errorDescription
+                }
             }
         }
+        task = newTask
+        return newTask
     }
+
+    private func apply(_ newReport: HostUpdateReport) {
+        report = newReport
+        checkedAt = Date()
+        if let preparedRelease {
+            guard case .release(let release) = newReport, release == preparedRelease else {
+                discardPreparedUpdate()
+                if availableRelease == nil { installError = nil }
+                return
+            }
+        }
+        if availableRelease == nil { installError = nil }
+    }
+
+    private func startAutomaticPreparationIfAvailable() {
+        guard let release = availableRelease,
+              let installation = release.installPackage(for: installed),
+              let context = installAvailability.context,
+              installTask == nil, task == nil, installState == .idle else { return }
+        if let preparedRelease, preparedRelease == release, preparedUpdate != nil { return }
+        if preparedUpdate != nil { discardPreparedUpdate() }
+        startPreparation(installation, release: release, context: context, installAfterPreparation: false)
+    }
+
+    private func discardPreparedUpdate() {
+        guard let prepared = preparedUpdate else {
+            preparedRelease = nil
+            preparedVersion = nil
+            return
+        }
+        preparedUpdate = nil; preparedRelease = nil; preparedVersion = nil
+        let preparer = self.preparer
+        Task { await preparer.discard(prepared) }
+    }
+
+    private func removePreparedUpdateImmediately() {
+        let prepared = preparedUpdate
+        preparedUpdate = nil; preparedRelease = nil; preparedVersion = nil
+        if let prepared { try? FileManager.default.removeItem(at: prepared.workDirectory) }
+    }
+
     func cancel() {
         guard let task else { return }
         // Keep ownership until cancellation actually drains; repeated cancel/retry
@@ -388,11 +504,27 @@ enum HostUpdateInstallState: Equatable, Sendable {
 
     func installUpdate() {
         guard task == nil, installTask == nil, installState == .idle,
-              let release = installableRelease,
-              let installation = release.installPackage(for: installed),
               let context = installAvailability.context else { return }
+        if let prepared = preparedUpdate, let release = preparedRelease,
+           let report, case .release(let current) = report,
+           current == release, prepared.version == release.version,
+           release.compare(to: installed) == .newer,
+           release.installPackage(for: installed) != nil {
+            startPreparedInstall(prepared, context: context)
+            return
+        }
+        guard let release = installableRelease,
+              let installation = release.installPackage(for: installed) else { return }
+        if preparedUpdate != nil { discardPreparedUpdate() }
+        startPreparation(installation, release: release, context: context, installAfterPreparation: true)
+    }
+
+    private func startPreparation(_ installation: HostUpdateInstallation, release: HostSoftwareRelease,
+                                  context: HostUpdateInstallContext, installAfterPreparation: Bool) {
+        guard task == nil, installTask == nil, installState == .idle else { return }
         generation &+= 1
-        let expected = generation, preparer = preparer, installer = installer
+        let expected = generation
+        let preparer = self.preparer, installer = self.installer
         let progressBox = HostSoftwareUpdateWeakBox(self)
         installError = nil; isCancellingInstall = false
         installState = .preparing(phase: .checksum, fraction: nil)
@@ -412,6 +544,16 @@ enum HostUpdateInstallState: Equatable, Sendable {
                 prepared = result
                 guard let self, self.generation == expected else {
                     await preparer.discard(result)
+                    return
+                }
+                if !installAfterPreparation {
+                    self.preparedUpdate = result
+                    self.preparedRelease = release
+                    self.preparedVersion = result.version
+                    self.installState = .idle
+                    self.installTask = nil
+                    self.isCancellingInstall = false
+                    prepared = nil
                     return
                 }
                 staging = try await installer.stage(result, context: context)
@@ -445,6 +587,52 @@ enum HostUpdateInstallState: Equatable, Sendable {
             }
         }
     }
+
+    private func startPreparedInstall(_ prepared: HostPreparedUpdate, context: HostUpdateInstallContext) {
+        guard task == nil, installTask == nil, installState == .idle else { return }
+        generation &+= 1
+        let expected = generation
+        let preparer = self.preparer, installer = self.installer
+        installError = nil; isCancellingInstall = false
+        installState = .preparing(phase: .validating, fraction: nil)
+        preparedUpdate = nil; preparedRelease = nil; preparedVersion = nil
+        installTask = Task { @MainActor [weak self] in
+            var staging: HostUpdateInstallStaging?
+            var preparedForQuit = false
+            do {
+                try Task.checkCancellation()
+                staging = try await installer.stage(prepared, context: context)
+                try Task.checkCancellation()
+                guard let self, self.generation == expected else {
+                    if let staging { await installer.cancel(staging) }
+                    await preparer.discard(prepared)
+                    return
+                }
+                self.installState = .installing
+                let ready = await self.prepareForQuit()
+                preparedForQuit = ready
+                try Task.checkCancellation()
+                guard ready else { throw HostUpdateInstallError.quitBlocked }
+                if let staging {
+                    try await installer.launch(staging, context: context)
+                }
+                guard self.generation == expected else { return }
+                self.installTask = nil
+                self.terminateApplication()
+            } catch {
+                if let staging { await installer.cancel(staging) }
+                await preparer.discard(prepared)
+                if preparedForQuit { self?.restoreAfterQuitFailed() }
+                guard let self, self.generation == expected else { return }
+                self.installTask = nil
+                self.isCancellingInstall = false
+                self.installState = .idle
+                if Task.isCancelled || error is CancellationError { return }
+                self.installError = Self.installDescription(error)
+            }
+        }
+    }
+
     func cancelInstall() {
         guard let installTask, installState.isPreparing else { return }
         isCancellingInstall = true
@@ -457,9 +645,8 @@ enum HostUpdateInstallState: Equatable, Sendable {
     }
 
     private var installableRelease: HostSoftwareRelease? {
-        guard task == nil, !isChecking, message == nil, let report else { return nil }
-        guard case .release(let release) = report else { return nil }
-        return release
+        guard task == nil, !isChecking, message == nil else { return nil }
+        return availableRelease
     }
     private static func installDescription(_ error: Error) -> String {
         if let error = error as? HostUpdateInstallError {

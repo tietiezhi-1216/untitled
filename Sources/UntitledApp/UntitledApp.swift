@@ -11,6 +11,7 @@ struct UntitledApp: App {
     @NSApplicationDelegateAdaptor(UntitledAppDelegate.self) private var appDelegate
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     @StateObject private var store: AppStore
+    @StateObject private var softwareUpdate: HostSoftwareUpdate
     @ViewState private var selection: WorkspaceDestination = .feature(.screenshot)
     private let modules: AppModules
 
@@ -18,16 +19,24 @@ struct UntitledApp: App {
         let modules = AppModules()
         self.modules = modules
         let isolatedDirectory = AppModules.isolatedDirectoryForLaunch()
-        _store = StateObject(wrappedValue: AppModules.makeStore(modules: modules, directory: isolatedDirectory))
+        let store = AppModules.makeStore(modules: modules, directory: isolatedDirectory)
+        let update = HostSoftwareUpdate()
+        update.prepareForQuit = { [weak store] in await store?.prepareForQuit() ?? true }
+        update.restoreAfterQuitFailed = { [weak store] in store?.cancelPreparedQuit() }
+        _store = StateObject(wrappedValue: store)
+        _softwareUpdate = StateObject(wrappedValue: update)
     }
 
     var body: some Scene {
         Window(HostInfo.name, id: "main") {
-            MainWindowView(selection: $selection, modules: modules)
+            MainWindowView(selection: $selection, modules: modules, softwareUpdate: softwareUpdate)
                 .environmentObject(store)
                 .onAppear { [store, appDelegate] in
                     appDelegate.prepareForQuit = { [weak store] in await store?.prepareForQuit() ?? true }
                     appDelegate.showMainWindow = { [weak store] in store?.showMainWindow() }
+                    let update = softwareUpdate
+                    appDelegate.prepareForTermination = { [weak update] in update?.prepareForTermination() }
+                    update.startBackgroundUpdates()
                     guard !appDelegate.handledLaunchArguments else { return }
                     appDelegate.handledLaunchArguments = true
                     let arguments = ProcessInfo.processInfo.arguments
@@ -41,13 +50,13 @@ struct UntitledApp: App {
         }
 
         Settings {
-            SettingsWorkspaceView(permissions: store.permissions, showsHeader: false)
+            SettingsWorkspaceView(permissions: store.permissions, showsHeader: false, softwareUpdate: softwareUpdate)
                 .environmentObject(store)
                 .frame(width: 580, height: 500)
         }
 
         MenuBarExtra(HostInfo.name, systemImage: "scribble") {
-            MenuBarPopoverView(modules: modules) { destination in
+            MenuBarPopoverView(modules: modules, softwareUpdate: softwareUpdate) { destination in
                 selection = destination
             }
             .environmentObject(store)
@@ -58,9 +67,14 @@ struct UntitledApp: App {
 
 @MainActor final class UntitledAppDelegate: NSObject, NSApplicationDelegate {
     var prepareForQuit: (() async -> Bool)?
+    var prepareForTermination: (() -> Void)?
     var showMainWindow: (() -> Void)?
     var handledLaunchArguments = false
     private var finishing = false
+
+    func applicationWillTerminate(_ notification: Notification) {
+        prepareForTermination?()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard let showMainWindow else { return true }

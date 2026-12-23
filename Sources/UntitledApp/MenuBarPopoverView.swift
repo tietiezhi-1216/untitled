@@ -12,6 +12,7 @@ struct MenuBarPopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
     let modules: AppModules
+    @ObservedObject var softwareUpdate: HostSoftwareUpdate
     let onOpenDestination: (WorkspaceDestination) -> Void
 
     private let tileColumns = [
@@ -24,6 +25,9 @@ struct MenuBarPopoverView: View {
             header
             quickToggleGrid
             quickActionsRow
+            if softwareUpdate.hasUpdatePrompt {
+                HostUpdatePrompt(update: softwareUpdate)
+            }
             if store.shortcutRecoveryNeeded {
                 shortcutRecoveryBanner
             }
