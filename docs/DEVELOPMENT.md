@@ -25,7 +25,7 @@ macOS 26 及以上使用原生侧栏、Liquid Glass 搜索和玻璃操作控件�
 
 ```bash
 swift build
-python3 scripts/prepare-plugin-resources.py --check
+python3 scripts/update-log.py --check
 ./scripts/build-app.sh release
 python3 scripts/package-plugins.py --tag v0.13.0
 # 仅在 Release 资产实际发布后，追加 --write-catalog 更新在线商店
@@ -336,7 +336,7 @@ Release0.12.14/build53已沿用签名正常退出旧进程、同卷原子替换 
 
 有宿主版本待发布时，只读 CI 完成应用构建（运行器有完整 Xcode 时还包含 Xcode target 构建）后，将临时签名的应用打包为同次运行的构建产物。签名任务核对归档 SHA-256、源码中的 `Info.plist`、各 Mach-O 架构、适用的链接 SDK 和临时签名，再由内到外重新签名，保留内嵌助手及驱动的标识和权限声明。编译步骤不进入 `release` 环境。
 
-宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version`。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
+宿主原生代码或构建改动递增 `Resources/Info.plist` 中的版本和构建号，并同步 `HostInfo.version` 和 `Resources/UpdateLog.json`（最新 100 条；用 `python3 scripts/update-log.py --add` 追加或 `--check` 校验）。ZIP 内的插件文件发生变更时递增自己的清单版本。共享的展示资源可随插件清单更新，插件可使用已经公开的兼容宿主。纯文档和流程改动生成空发布计划。
 
 每个公开宿主安装包都使用 Developer ID Application 和 Hardened Runtime 签名，并通过 Apple 公证。日常发行使用三段数字版本号。已有公开版保留自己的标签与资产。若旧公开版来自平行发行线，先通过受保护 PR 把已发布功能整合进 main。审查确认后，将仓库的 Actions 变量 `UNTITLED_ADOPTED_HOST_BASELINE` 设为 `<公开宿主标签>:<审核通过的 main 完整 SHA>`。候选提交应包含这一已审查的提交。后续版本正常沿 main 发布。
 

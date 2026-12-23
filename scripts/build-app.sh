@@ -61,6 +61,7 @@ staged_bundle="$staging_directory/Untitled.app"
 mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources"
 cp "$binary_directory/Untitled" "$staged_bundle/Contents/MacOS/Untitled"
 cp "$project_root/Resources/Info.plist" "$staged_bundle/Contents/Info.plist"
+cp "$project_root/Resources/UpdateLog.json" "$staged_bundle/Contents/Resources/UpdateLog.json"
 "$project_root/scripts/build-icon.sh" "$staged_bundle/Contents/Resources/AppIcon.icns"
 
 UNTITLED_SIGNING_IDENTITY="$signing_identity" /bin/bash "$project_root/scripts/stage-plugin-resources.sh" "$staged_bundle"

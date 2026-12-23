@@ -56,6 +56,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/release_plan.py --source "$GITHUB_SHA" --base "$BASE"
+      - name: Validate update log
+        run: python3 scripts/update-log.py --check
       - name: Toolchain
         id: toolchain
         run: |

@@ -3,6 +3,7 @@ import SwiftUI
 package struct HostSoftwareUpdateView: View {
     @ObservedObject var update: HostSoftwareUpdate
     @ViewState private var showingNotes = false
+    @ViewState private var showingLog = false
 
     package init(update: HostSoftwareUpdate) { self.update = update }
 
@@ -80,14 +81,23 @@ package struct HostSoftwareUpdateView: View {
                 .frame(maxWidth: 480)
             }
             Spacer(minLength: 0)
-            Link("发布记录", destination: HostInfo.repository.appendingPathComponent("releases"))
-                .font(.caption)
+            HStack(spacing: 16) {
+                Button("更新日志") { showingLog = true }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("host.update.log")
+                Link("发布记录", destination: HostInfo.repository.appendingPathComponent("releases"))
+                    .accessibilityIdentifier("host.update.releases")
+            }
+            .font(.caption)
         }
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity)
         .accessibilityIdentifier("host.softwareUpdate")
+        .sheet(isPresented: $showingLog) {
+            HostUpdateLogView(installedVersion: update.installed.version)
+        }
         .onChange(of: update.report) { _, _ in showingNotes = false }
-        .onDisappear { showingNotes = false }
+        .onDisappear { showingNotes = false; showingLog = false }
     }
 
     private var release: HostSoftwareRelease? {
