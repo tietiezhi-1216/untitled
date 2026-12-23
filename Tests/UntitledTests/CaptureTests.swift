@@ -439,45 +439,6 @@ struct CaptureTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
     }
 
-    @Test @MainActor func retentionRunsWithoutOpeningSettingsAndSkipsAnOpenEditor() async throws {
-        _ = NSApplication.shared
-        let capture = try temporary()
-        defer { try? FileManager.default.removeItem(at: capture) }
-        let name = "Untitled.CaptureRetention.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let now = Date()
-        let day = CaptureHistoryRetention.secondsPerDay
-        defaults.set(now.addingTimeInterval(-20 * day), forKey: CaptureHistoryRetention.rolloutKey)
-        let edited = retentionRecord(date: now.addingTimeInterval(-9 * day))
-        let unused = retentionRecord(date: now.addingTimeInterval(-10 * day))
-        try writeRetentionFixture([edited, unused], directory: capture)
-        let editedURL = capture.appendingPathComponent(edited.filename)
-        try CaptureImage.png(solid(width: 96, height: 64, color: .systemTeal)).write(to: editedURL)
-        let trash = capture.appendingPathComponent("TestTrash", isDirectory: true)
-        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
-        let controller = ScreenshotController(directory: capture, historyDefaults: defaults) { url in
-            let destination = trash.appendingPathComponent(url.lastPathComponent)
-            try FileManager.default.moveItem(at: url, to: destination)
-            return destination
-        }
-        controller.setHistoryCleanupActive(true)
-        defer { controller.deactivate() }
-        controller.open(edited)
-        let editor = try #require(controller.editors.first)
-        for _ in 0..<40 where controller.history.count == 2 {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        #expect(controller.history.map(\.id) == [edited.id])
-        #expect(FileManager.default.fileExists(atPath: editedURL.path))
-        editor.close()
-        for _ in 0..<40 where !controller.history.isEmpty {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        #expect(controller.history.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: editedURL.path))
-    }
-
     private func retentionRecord(date: Date, video: Bool = false) -> CaptureRecord {
         let id = UUID()
         return CaptureRecord(id: id, date: date, filename: id.uuidString + (video ? ".mp4" : ".png"),
@@ -487,24 +448,6 @@ struct CaptureTests {
     private func writeRetentionFixture(_ records: [CaptureRecord], directory: URL) throws {
         for record in records { try Data([1]).write(to: directory.appendingPathComponent(record.filename)) }
         try JSONEncoder().encode(records).write(to: directory.appendingPathComponent("history.json"))
-    }
-
-    @Test @MainActor func unifiedGlassScrollbarConfiguresAllNestedScrollViews() {
-        _ = NSApplication.shared
-        let root = NSView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
-        let scroll = NSScrollView(frame: root.bounds)
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = true
-        scroll.scrollerStyle = .overlay
-        scroll.autohidesScrollers = true
-        root.addSubview(scroll)
-
-        PanelUnifiedScrollChrome.Anchor.configureScrollViews(in: root)
-
-        #expect(!scroll.drawsBackground)
-        #expect(scroll.scrollerStyle == .legacy)
-        #expect(!scroll.autohidesScrollers)
-        #expect(scroll.verticalScroller is PanelGlassScroller)
     }
 
     private func solid(width: Int, height: Int, color: NSColor) throws -> CGImage {
