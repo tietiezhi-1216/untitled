@@ -49,8 +49,19 @@ printf '使用 macOS SDK %s，最低运行版本 %s\n' "$sdk_version" "$minimum_
 # version as the linked SDK. Pass the actual SDK version to ld as well.
 build_arguments=(--configuration "$configuration" --sdk "$SDKROOT"
     -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum_version" -Xlinker "$sdk_version")
-swift build "${build_arguments[@]}" --product Untitled
-binary_directory="$(swift build "${build_arguments[@]}" --show-bin-path)"
+if [[ -n "${UNTITLED_BUILD_CACHE:-}" ]]; then
+    if [[ "$UNTITLED_BUILD_CACHE" != /* || -L "$UNTITLED_BUILD_CACHE" ]]; then
+        echo '构建缓存路径必须是绝对路径且不能是符号链接。' >&2
+        exit 1
+    fi
+    mkdir -p "$UNTITLED_BUILD_CACHE"
+    printf '使用构建缓存：%s\n' "$UNTITLED_BUILD_CACHE"
+    swift build "${build_arguments[@]}" --scratch-path "$UNTITLED_BUILD_CACHE" --product Untitled
+    binary_directory="$(swift build "${build_arguments[@]}" --scratch-path "$UNTITLED_BUILD_CACHE" --show-bin-path)"
+else
+    swift build "${build_arguments[@]}" --product Untitled
+    binary_directory="$(swift build "${build_arguments[@]}" --show-bin-path)"
+fi
 output_directory="$project_root/dist/$configuration"
 app_bundle="$output_directory/Untitled.app"
 mkdir -p "$output_directory"

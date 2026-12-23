@@ -43,7 +43,7 @@ Untitled 是由用户通过 agents 持续定制的原生 macOS 软件。功能�
 - 每项任务先 `git fetch origin`，从最新 `origin/main` 创建独立分支 `agent/<task>` 和工作树 `<项目主检出>/.worktrees/<task>/`，兼容已有 `codex/<task>`。`.worktrees/` 不纳入版本控制，不保留常驻 `.worktrees/main/`。新任务不在主检出、项目同级目录或 `/tmp` 开发。记录本任务路径、分支和 main 工作区位置，只暂存、提交并推送本任务改动；不直接推送 main、force-push、关闭保护或使用管理员绕过。
 - 推送前在干净、已同步的本地 `main` 检出串行试合和构建；不提交试合，不安装或运行任务产物。没有干净 `main` 检出时临时使用项目内 `.worktrees/<task>-integration/`，不切换有其他工作的主检出。结束试合再走受保护 PR。
 - 完成必要验证并提交本任务改动后，从 main 工作区运行 `python3 <任务worktree>/scripts/deliver-agent-task.py --worktree <任务worktree> --body-file <PR说明.md>`。说明实际行为、验证及未验收项。收尾命令使用本机 `gh` 登录推送、创建 PR、登记受保护自动合并，随后验证合并和发布，保存交付记录。已有 PR 用 `--pr` 恢复。工具托管的 worktree 使用 `--keep-worktree`，交付验证后通过原工具归档，再同步本地 main。
-- GitHub 对同仓库、有写权限作者的 Agent 分支提供自动 PR 兜底；只处理已登记的 PR，不接管旧 PR 或 fork。CI 只读运行；有写权限的编排工作流只运行受保护 `main` 的代码，不检出或执行 PR 代码。
+- GitHub 对同仓库、有写权限作者的 Agent 分支提供自动 PR 兜底；只处理已登记的 PR，不接管旧 PR 或 fork。CI 只读运行；自托管构建仅允许同仓库 `OWNER` / `MEMBER` / `COLLABORATOR` PR，fork 和外部 PR 在自托管 `verify` 直接跳过；有写权限的编排工作流只运行受保护 `main` 的代码，不检出或执行 PR 代码。受信任发布缓存只在发布验证和所有者手动派发时使用，PR 构建保持干净工作区。
 - `verify` 等必需检查通过且无冲突才会合并；基线落后时正常合入 `main` 后重跑检查。失败不伪造成功，冲突不强合。需要暂停时设为 Draft 或添加 `no-automerge` 标签。
 - 自动合并后核对 PR 确为 `MERGED`、目标为 main，记录合并提交并确认它已进入最新 `origin/main`。仅推送、排队或 CI 通过不能报告“已合并”；Squash 后也不能仅凭原功能提交是否为 main 祖先判断交付。失败或冲突时保留 worktree，报告阻塞，不进入清理。
 - 仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED` 默认设为 `true`。每次 PR 合入受保护 main 后，`Untitled release` 按准确的合并 SHA 生成 [独立发布计划](docs/DEVELOPMENT.md#独立发布宿主与插件)，计划中有新版本时对同一 SHA 重跑只读 CI。macOS CI 和宿主构建签名使用仓库 self-hosted 运行器 `untitled-mac`（标签 `self-hosted`、`macOS`、`ARM64`、`untitled-mac`），发布计划、插件打包、Agent PR 自动化和 Release 上传验证使用 GitHub 托管的 `ubuntu-latest`。签名凭据由受保护的 `release` 环境提供。
