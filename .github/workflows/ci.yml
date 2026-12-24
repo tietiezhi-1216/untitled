@@ -1,11 +1,6 @@
 name: macOS CI
 
 on:
-  push:
-    # Agent branch pushes only dispatch the PR fallback; verify is skipped.
-    branches:
-      - 'agent/**'
-      - 'codex/**'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   workflow_dispatch:
@@ -39,10 +34,8 @@ concurrency:
 
 jobs:
   verify:
-    name: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main')) && 'agent-branch' || 'verify' }}
     if: >-
       !(github.event_name == 'pull_request' && github.event.action == 'closed')
-      && !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main'))
       && (github.event_name != 'pull_request'
           || (github.event.pull_request.head.repo.full_name == github.repository
               && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)))

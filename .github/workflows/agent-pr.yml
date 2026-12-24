@@ -2,7 +2,7 @@ name: Agent PR automation
 
 on:
   workflow_run:
-    workflows: [macOS CI]
+    workflows: [macOS CI, Agent branch signal]
     types: [requested, completed]
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]

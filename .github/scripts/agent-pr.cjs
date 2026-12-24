@@ -3,6 +3,7 @@
 const MANAGED = 'agent-automerge';
 const OPT_OUT = 'no-automerge';
 const CI_PATH = '.github/workflows/ci.yml';
+const SIGNAL_PATH = '.github/workflows/agent-branch.yml';
 const RELEASE_WORKFLOW = 'release.yml';
 const SHA = /^[0-9a-f]{40}$/;
 const isAgentBranch = branch => /^(agent|codex)\/.+/.test(branch || '');
@@ -56,6 +57,7 @@ async function automate({ github, context, core, mode = 'all' }) {
     throw new Error('Repository must allow auto-merge and squash merging; branch protection must remain enabled.');
   }
   const { data: ci } = await github.rest.actions.getWorkflow({ ...repo, workflow_id: 'ci.yml' });
+  const { data: signal } = await github.rest.actions.getWorkflow({ ...repo, workflow_id: 'agent-branch.yml' });
   const permissionCache = new Map();
   async function writer(login) {
     if (!login) return false;
@@ -83,10 +85,15 @@ async function automate({ github, context, core, mode = 'all' }) {
   // workflow_run is privileged. Treat its payload as metadata only: never check out
   // the head, load artifacts/caches from it, or interpolate its strings into a shell.
   const run = context.payload.workflow_run;
+  const branchPushWorkflow = run?.workflow_id === ci.id && run.path?.split('@')[0] === CI_PATH
+    ? 'ci'
+    : run?.workflow_id === signal.id && run.path?.split('@')[0] === SIGNAL_PATH
+      ? 'signal'
+      : null;
   if (mode !== 'reconcile' && context.eventName === 'workflow_run' && run?.event === 'push' &&
-      run.workflow_id === ci.id && run.path?.split('@')[0] === CI_PATH &&
-      run.head_repository?.id === repository.id && isAgentBranch(run.head_branch) &&
-      SHA.test(run.head_sha || '') && await writer(run.actor?.login)) {
+      branchPushWorkflow && run.head_repository?.id === repository.id &&
+      isAgentBranch(run.head_branch) && SHA.test(run.head_sha || '') &&
+      await writer(run.actor?.login)) {
     const { data: branch } = await github.rest.repos.getBranch({ ...repo, branch: run.head_branch });
     if (branch.commit.sha === run.head_sha) {
       const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `main...${run.head_branch}` });
