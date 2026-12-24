@@ -39,6 +39,7 @@ concurrency:
 
 jobs:
   verify:
+    name: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main')) && 'agent-branch' || 'verify' }}
     if: >-
       !(github.event_name == 'pull_request' && github.event.action == 'closed')
       && !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main'))
@@ -83,8 +84,8 @@ jobs:
         env:
           UNTITLED_SIGNING_IDENTITY: '-'
           UNTITLED_SOURCE_CACHE: ${{ runner.workspace }}/.untitled-source-cache
-          UNTITLED_HELPER_CACHE: ${{ (inputs.archive_host || github.event_name == 'workflow_dispatch') && format('{0}/.untitled-release-cache/helpers', runner.workspace) || '' }}
-          UNTITLED_BUILD_CACHE: ${{ (inputs.archive_host || github.event_name == 'workflow_dispatch') && format('{0}/.untitled-release-cache/build', runner.workspace) || '' }}
+          UNTITLED_HELPER_CACHE: ${{ runner.workspace }}/.untitled-release-cache/helpers
+          UNTITLED_BUILD_CACHE: ${{ runner.workspace }}/.untitled-release-cache/build
         run: ./scripts/build-app.sh release
       - name: Build Xcode target
         if: ${{ steps.toolchain.outputs.has_xcode == 'true' }}
