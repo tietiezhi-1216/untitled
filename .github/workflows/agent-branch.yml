@@ -1,0 +1,17 @@
+name: Agent branch signal
+
+on:
+  push:
+    branches:
+      - 'agent/**'
+      - 'codex/**'
+
+permissions:
+  contents: read
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Agent branch push observed; PR CI owns the verify check."

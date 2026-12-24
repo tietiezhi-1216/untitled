@@ -34,7 +34,7 @@
 
 ## GitHub 兜底
 
-`.github/workflows/agent-pr.yml` 在默认分支监听 `macOS CI` 的 requested / completed、PR 元数据事件，并每 10 分钟补偿一次。它可以为正常推送漏建的 Agent PR 补齐自动交付；不是仅靠 Agent 记住命令。
+`.github/workflows/agent-pr.yml` 在默认分支监听 `macOS CI` / `Agent branch signal` 的 requested / completed、PR 元数据事件，并每 10 分钟补偿一次。它可以为正常推送漏建的 Agent PR 补齐自动交付；不是仅靠 Agent 记住命令。
 
 自动创建仅限：
 
@@ -54,7 +54,7 @@
 - CI 仍只有 `contents: read`。打包和 Xcode 构建不会获得编排的 write token。
 - GitHub 当前对 token 创建的 PR 可能将 CI 置于 approval-required。编排只批准已登记、受信任同仓库 PR 的准确 head 上、本仓库既定 CI workflow 的 `action_required` run；不批准 fork、部署 environment 或 PR review，不伪造检查。
 - GitHub token 产生的 push 通常不会再触发 push 工作流。因此正常 update-branch 后显式 `workflow_dispatch` 只读 CI；该事件是 GitHub 明确支持的例外，新 run 绑定更新后的分支 SHA。普通 Agent 用本机 `gh` 建 PR 则正常触发 PR CI，无需此兜底。
-- `macOS CI` 在 `pull_request` 上执行一次完整构建；更新提交、关闭或合并 PR 时由并发组取消旧运行。只有同仓库且作者为 `OWNER`、`MEMBER` 或 `COLLABORATOR` 的 PR 会在自托管运行器执行；通过守卫的可信 PR 与发布验证共用受信任构建缓存，fork PR 和外部 PR 的 `verify` 直接跳过，不运行其代码，也不接触发布缓存。Agent 分支 push 只触发被跳过的 `agent-branch` 轻量检查以保留 PR 兜底，不占用 macOS 运行器，也不会满足 `verify` 必需检查；`main` 不再保留重复的 push CI。`Untitled release` 监听 main 的 push，PR 编排也会为受保护合并补发指向准确合并 SHA 的事件；同一次发布中的只读 `verify-release` 在合并 SHA 上唯一执行构建并归档应用，签名任务优先复用同一自托管运行器检出目录外的校验和校验归档，缺失时回退读取同次运行产物。仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true` 启用日常自动发布，macOS 构建和签名使用仓库 self-hosted 运行器 `untitled-mac`（步骤网络通过本机代理，默认 `http://127.0.0.1:12334`，可用 `UNTITLED_PROXY_URL` 覆盖），发布计划、插件打包和上传使用 GitHub 托管的 `ubuntu-latest`。
+- `macOS CI` 在 `pull_request` 上执行一次完整构建；更新提交、关闭或合并 PR 时由并发组取消旧运行。只有同仓库且作者为 `OWNER`、`MEMBER` 或 `COLLABORATOR` 的 PR 会在自托管运行器执行；通过守卫的可信 PR 与发布验证共用受信任构建缓存，fork PR 和外部 PR 的 `verify` 直接跳过，不运行其代码，也不接触发布缓存。Agent 分支 push 只触发独立的 `Agent branch signal` 轻量工作流（Ubuntu 空运行）以保留 PR 兜底，不占用 macOS 运行器，也不会产生可满足 `verify` 必需检查的状态；`main` 不再保留重复的 push CI。`Untitled release` 监听 main 的 push，PR 编排也会为受保护合并补发指向准确合并 SHA 的事件；同一次发布中的只读 `verify-release` 在合并 SHA 上唯一执行构建并归档应用，签名任务优先复用同一自托管运行器检出目录外的校验和校验归档，缺失时回退读取同次运行产物。仓库 Actions 变量 `UNTITLED_AUTO_RELEASES_ENABLED=true` 启用日常自动发布，macOS 构建和签名使用仓库 self-hosted 运行器 `untitled-mac`（步骤网络通过本机代理，默认 `http://127.0.0.1:12334`，可用 `UNTITLED_PROXY_URL` 覆盖），发布计划、插件打包和上传使用 GitHub 托管的 `ubuntu-latest`。
 - 日常发版要求源码提交位于受保护 main 的第一父链。需要补发旧版本时，可在 main 经 PR 记录并审核固定的发行提交和标签，再手动启动该次发版。签名任务通过 `release` 环境读取凭据，独立的发布任务只在上传时使用写令牌。PR 检查和插件打包无签名凭据。发布重试验证已存在的标签和资产，继续自己的草稿或验证已公开的包。
 
 官方事件说明：[触发工作流](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow)、[workflow_run 安全边界](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
