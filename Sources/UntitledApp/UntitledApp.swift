@@ -36,6 +36,7 @@ struct UntitledApp: App {
                     appDelegate.showMainWindow = { [weak store] in store?.showMainWindow() }
                     let update = softwareUpdate
                     appDelegate.prepareForTermination = { [weak update] in update?.prepareForTermination() }
+                    appDelegate.shouldTerminateImmediately = { [weak update] in update?.readyToTerminateAfterInstall == true }
                     update.startBackgroundUpdates()
                     guard !appDelegate.handledLaunchArguments else { return }
                     appDelegate.handledLaunchArguments = true
@@ -68,6 +69,7 @@ struct UntitledApp: App {
 @MainActor final class UntitledAppDelegate: NSObject, NSApplicationDelegate {
     var prepareForQuit: (() async -> Bool)?
     var prepareForTermination: (() -> Void)?
+    var shouldTerminateImmediately: (() -> Bool)?
     var showMainWindow: (() -> Void)?
     var handledLaunchArguments = false
     private var finishing = false
@@ -83,6 +85,7 @@ struct UntitledApp: App {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if shouldTerminateImmediately?() == true { return .terminateNow }
         guard let prepareForQuit else { return .terminateNow }
         guard !finishing else { return .terminateLater }
         finishing = true
