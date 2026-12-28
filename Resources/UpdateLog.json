@@ -2,6 +2,16 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "version": "0.1.7",
+      "build": "231",
+      "date": "2026-12-28",
+      "title": "修复应用内更新重启时的退出死锁",
+      "changes": [
+        "将应用内更新触发的 NSApplication.terminate 移至主 RunLoop 回调，避免在 @MainActor Task 内进入 _shouldTerminate 嵌套循环时死锁导致软件无法退出。",
+        "更新交接完成 prepareForQuit 并启动替换助手后，applicationShouldTerminate 直接放行退出，避免重复执行退出准备。"
+      ]
+    },
+    {
       "version": "0.1.6",
       "build": "230",
       "date": "2026-12-23",

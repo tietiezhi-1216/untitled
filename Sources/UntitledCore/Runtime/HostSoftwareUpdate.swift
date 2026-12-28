@@ -305,9 +305,12 @@ enum HostUpdateInstallState: Equatable, Sendable {
     @Published private(set) var installError: String?
     @Published private(set) var isCancellingInstall = false
     @Published private(set) var preparedVersion: String?
+    package private(set) var readyToTerminateAfterInstall = false
     package var prepareForQuit: @MainActor () async -> Bool = { true }
     package var restoreAfterQuitFailed: @MainActor () -> Void = {}
-    package var terminateApplication: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
+    package var terminateApplication: @MainActor () -> Void = {
+        HostSoftwareUpdate.scheduleApplicationTermination()
+    }
     private let client: any HostUpdateChecking
     private let preparer: any HostUpdatePreparing
     private let installer: any HostUpdateInstalling
@@ -573,6 +576,7 @@ enum HostUpdateInstallState: Equatable, Sendable {
                 }
                 guard self.generation == expected else { return }
                 self.installTask = nil
+                self.readyToTerminateAfterInstall = true
                 self.terminateApplication()
             } catch {
                 if let staging { await installer.cancel(staging) }
@@ -618,6 +622,7 @@ enum HostUpdateInstallState: Equatable, Sendable {
                 }
                 guard self.generation == expected else { return }
                 self.installTask = nil
+                self.readyToTerminateAfterInstall = true
                 self.terminateApplication()
             } catch {
                 if let staging { await installer.cancel(staging) }
@@ -648,6 +653,18 @@ enum HostUpdateInstallState: Equatable, Sendable {
         guard task == nil, !isChecking, message == nil else { return nil }
         return availableRelease
     }
+    private static func scheduleApplicationTermination() {
+        // Defer `terminate(_:)` off the serial libdispatch main queue so AppKit's
+        // nested `_shouldTerminate` run loop cannot deadlock `@MainActor` tasks.
+        let runLoop = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
+            MainActor.assumeIsolated {
+                NSApplication.shared.terminate(nil)
+            }
+        }
+        CFRunLoopWakeUp(runLoop)
+    }
+
     private static func installDescription(_ error: Error) -> String {
         if let error = error as? HostUpdateInstallError {
             return error.errorDescription ?? "更新失败，请重试；也可前往发布页手动下载。"
