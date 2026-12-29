@@ -52,6 +52,7 @@ import UntitledCore
     private var waiter: (event: String, continuation: CheckedContinuation<DoubaoIMEASRProtocol.Message, Error>)?
     private var finishContinuation: CheckedContinuation<String, Error>?
     private var operationStarted: TimeInterval?
+    private var finalizationDeadline: ContinuousClock.Instant?
     private var closed = false
     private var ready = false
     private var finishing = false
@@ -62,9 +63,12 @@ import UntitledCore
     private var sequence = 0
     private var transcript = DoubaoIMETranscript()
     private var recentMessageIDs: [String] = []
+    private let finalizationTotalTimeout: Duration
 
-    init(tokenStore: DoubaoIMETokenStore = .shared) {
+    init(tokenStore: DoubaoIMETokenStore = .shared,
+         finalizationTotalTimeout: Duration = .seconds(25)) {
         self.tokenStore = tokenStore
+        self.finalizationTotalTimeout = finalizationTotalTimeout
     }
 
     isolated deinit { cancel() }
@@ -86,16 +90,14 @@ import UntitledCore
                 while !Task.isCancelled {
                     try await Task.sleep(for: .seconds(1))
                     guard let self, !self.closed else { return }
+                    if self.finishing, let deadline = self.finalizationDeadline,
+                       ContinuousClock.now >= deadline {
+                        self.handleWatchdogTimeout(absolute: true)
+                        return
+                    }
                     guard let started = self.operationStarted,
                           ProcessInfo.processInfo.systemUptime - started > 15 else { continue }
-                    if self.finishing, let final = self.transcript.finalText {
-                        self.completeWithFinal(final)
-                    } else {
-                        let message = self.finishing
-                            ? "等待豆包输入法定稿超时，已停止；中间草稿保留在面板。"
-                            : "豆包输入法语音响应超时，已停止录音；可重新开始。"
-                        self.fail(PluginError.network(message))
-                    }
+                    self.handleWatchdogTimeout(absolute: false)
                     return
                 }
             } catch {}
@@ -180,6 +182,7 @@ import UntitledCore
         guard ready, !closed, socket != nil else { throw CancellationError() }
         ready = false
         finishing = true
+        finalizationDeadline = ContinuousClock.now + finalizationTotalTimeout
         operationStarted = ProcessInfo.processInfo.systemUptime
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -321,6 +324,22 @@ import UntitledCore
         }
     }
 
+    private func handleWatchdogTimeout(absolute: Bool) {
+        if finishing, let final = transcript.finalText {
+            completeWithFinal(final)
+        } else {
+            let message: String
+            if finishing {
+                message = absolute
+                    ? "等待豆包输入法定稿超过最长等待时间，已停止；中间草稿保留在面板。"
+                    : "等待豆包输入法定稿超时，已停止；中间草稿保留在面板。"
+            } else {
+                message = "豆包输入法语音响应超时，已停止录音；可重新开始。"
+            }
+            fail(PluginError.network(message))
+        }
+    }
+
     private func noteProgress() {
         if finishing, !closed {
             operationStarted = ProcessInfo.processInfo.systemUptime
@@ -360,6 +379,7 @@ import UntitledCore
         let pendingFinish = finishContinuation; finishContinuation = nil
         pendingFinish?.resume(throwing: error)
         operationStarted = nil
+        finalizationDeadline = nil
         token = ""; taskID = ""; sequence = 0
         transcript = DoubaoIMETranscript()
         recentMessageIDs.removeAll()

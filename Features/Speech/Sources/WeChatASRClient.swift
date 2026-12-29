@@ -6,6 +6,7 @@ import UntitledCore
 private actor WeChatASRWorker {
     private let pool: WeChatASRStandbyPool
     private let finalizationIdleTimeout: Duration
+    private let finalizationTotalTimeout: Duration
     private var finalizationDeadline = ContinuousClock.now
 
     private var transport: (any WeChatASRTransport)?
@@ -44,9 +45,10 @@ private actor WeChatASRWorker {
     private var onRecognitionProgress: (@Sendable () -> Void)?
     private var onFailure: (@Sendable (Error) -> Void)?
 
-    init(pool: WeChatASRStandbyPool, finalizationIdleTimeout: Duration) {
+    init(pool: WeChatASRStandbyPool, finalizationIdleTimeout: Duration, finalizationTotalTimeout: Duration) {
         self.pool = pool
         self.finalizationIdleTimeout = finalizationIdleTimeout
+        self.finalizationTotalTimeout = finalizationTotalTimeout
     }
 
     func start(
@@ -246,6 +248,14 @@ private actor WeChatASRWorker {
         finishing = true
         defer { wakeWaiter() }
 
+        let totalTimeout = finalizationTotalTimeout
+        let timeoutTask = Task { [weak self] in
+            do { try await ContinuousClock().sleep(for: totalTimeout) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.finalizationTimedOut()
+        }
+        defer { timeoutTask.cancel() }
+
         do {
             let tailFrames = try encoder.finish()
             if !tailFrames.isEmpty {
@@ -299,13 +309,14 @@ private actor WeChatASRWorker {
             }
             throw failureReason ?? CancellationError()
         } catch {
-            let isCancellation = error is CancellationError || Task.isCancelled || closed
+            let resolved = failureReason ?? error
+            let isCancellation = resolved is CancellationError || Task.isCancelled || closed
             await shutdown(
                 invalidateCredentials: !isCancellation && credentialsInvalidated,
                 transportFailed: !isCancellation && transportFailed,
                 credentialsToReturn: (isCancellation || !credentialsInvalidated) ? credentials : nil
             )
-            throw Self.mapError(error)
+            throw Self.mapError(resolved)
         }
     }
 
@@ -818,6 +829,15 @@ private actor WeChatASRWorker {
         onRecognitionProgress?()
     }
 
+    private func finalizationTimedOut() {
+        guard finishing, !closed, failureReason == nil, !state.isTerminal else { return }
+        fail(
+            PluginError.network("等待微信定稿超过最长等待时间，已停止；中间草稿保留在面板。"),
+            invalidateCredentials: false,
+            transportFailed: false
+        )
+    }
+
     private func waitForStateChange(until deadline: ContinuousClock.Instant) async throws {
         if state.isTerminal || closed || failureReason != nil { return }
         let timer = Task { [weak self] in
@@ -939,8 +959,16 @@ private actor WeChatASRWorker {
     private var closed = false
     private var failureReason: Error?
 
-    init(pool: WeChatASRStandbyPool = .shared, finalizationIdleTimeout: Duration = .seconds(18)) {
-        self.worker = WeChatASRWorker(pool: pool, finalizationIdleTimeout: finalizationIdleTimeout)
+    init(
+        pool: WeChatASRStandbyPool = .shared,
+        finalizationIdleTimeout: Duration = .seconds(18),
+        finalizationTotalTimeout: Duration = .seconds(25)
+    ) {
+        self.worker = WeChatASRWorker(
+            pool: pool,
+            finalizationIdleTimeout: finalizationIdleTimeout,
+            finalizationTotalTimeout: finalizationTotalTimeout
+        )
     }
 
     isolated deinit {

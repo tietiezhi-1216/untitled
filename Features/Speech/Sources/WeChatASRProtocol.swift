@@ -188,7 +188,7 @@ struct WeChatTranscriptState: Sendable {
     mutating func accept(_ response: WeChatRecognizeResponse, voiceID: String) throws -> Bool {
         guard response.voiceID == voiceID else { return false }
         let previousText = currentText
-        let previousProgress = (progressOrder.acknowledged, basicPolishProgress, aggressivePolishProgress, asrEnded, isTerminal)
+        let previousProgress = (basicPolishProgress, aggressivePolishProgress, asrEnded, isTerminal)
 
         if let maxSize = response.maxPacketSize, maxSize > 0 {
             packetLimit = min(WeChatASRProtocol.maxPacketBytes, max(WeChatASRProtocol.minPacketBytes, Int(maxSize)))
@@ -249,7 +249,7 @@ struct WeChatTranscriptState: Sendable {
         }
 
         let textChanged = currentText != previousText
-        let progress = (progressOrder.acknowledged, basicPolishProgress, aggressivePolishProgress, asrEnded, isTerminal)
+        let progress = (basicPolishProgress, aggressivePolishProgress, asrEnded, isTerminal)
         if textChanged || progress != previousProgress {
             recognitionRevision += 1
         }
