@@ -48,6 +48,8 @@ struct DoubaoASREnding {
     private var watchdog: Task<Void, Never>?
     private var waiter: (event: String, continuation: CheckedContinuation<DoubaoASRProtocol.Message, Error>)?
     private var operationStarted: TimeInterval?
+    private var finalizationDeadline: ContinuousClock.Instant?
+    private let finalizationTotalTimeout: Duration
     private var ending: DoubaoASREnding?
     private var endWaiter: CheckedContinuation<String, Error>?
     private var endSend: Task<Void, Never>?
@@ -57,6 +59,10 @@ struct DoubaoASREnding {
     private var sequence = 0
     private var transcript = DoubaoTranscript()
     private var recentIDs: [String] = []
+    init(finalizationTotalTimeout: Duration = .seconds(25)) {
+        self.finalizationTotalTimeout = finalizationTotalTimeout
+    }
+
     isolated deinit { cancel() }
 
     func start() async throws {
@@ -77,6 +83,10 @@ struct DoubaoASREnding {
                     // Even local flow-control on FinishSession must not hold sealed text
                     // past this tick. Without the recognition barrier this resolves nothing.
                     if self.resolveEnding(skipCleanup: true) { return }
+                    if let deadline = self.finalizationDeadline, ContinuousClock.now >= deadline {
+                        self.transportFailed(PluginError.network("等待豆包定稿超过最长等待时间，已停止；中间草稿保留在面板。"))
+                        return
+                    }
                     if let start = self.operationStarted, ProcessInfo.processInfo.systemUptime - start > 15 {
                         let message = self.ending == nil ? "豆包语音响应超时，已停止录音；可重新开始。" : "等待豆包定稿超时，已停止；中间草稿保留在面板。"
                         self.transportFailed(PluginError.network(message))
@@ -145,6 +155,7 @@ struct DoubaoASREnding {
         try Task.checkCancellation()
         guard ready, !closed, socket != nil else { throw CancellationError() }
         ready = false; ending = DoubaoASREnding(); operationStarted = ProcessInfo.processInfo.systemUptime
+        finalizationDeadline = ContinuousClock.now + finalizationTotalTimeout
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 endWaiter = continuation
@@ -269,7 +280,8 @@ struct DoubaoASREnding {
         let pending = waiter; waiter = nil; pending?.continuation.resume(throwing: error)
         endSend?.cancel(); endSend = nil; ending = nil
         let completion = endWaiter; endWaiter = nil; completion?.resume(throwing: error)
-        operationStarted = nil; recentIDs.removeAll(); taskID = ""; transcript = DoubaoTranscript()
+        operationStarted = nil; finalizationDeadline = nil
+        recentIDs.removeAll(); taskID = ""; transcript = DoubaoTranscript()
         onTranscript = nil; onRecognitionProgress = nil; onFailure = nil
     }
 }

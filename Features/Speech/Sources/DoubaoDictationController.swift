@@ -138,7 +138,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private var finalDeliveryWaiter: CheckedContinuation<Void, Never>?
     private var finishTimer: Task<Void, Never>?
     private var recognitionDeadline: ContinuousClock.Instant?
-    private let recognitionBudget: Duration, deliveryBudget: Duration
+    private var recognitionTotalDeadline: ContinuousClock.Instant?
+    private let recognitionBudget: Duration, recognitionTotalBudget: Duration, deliveryBudget: Duration
     isolated deinit {
         wechatStandby.onStatusChange = nil
         wechatStandby.update(enabled: false)
@@ -147,7 +148,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     }
 
     init(preferencesURL: URL? = nil, showsHUD: Bool = true,
-         recognitionBudget: Duration = .seconds(18), deliveryBudget: Duration = .seconds(4),
+         recognitionBudget: Duration = .seconds(18), recognitionTotalBudget: Duration = .seconds(30),
+         deliveryBudget: Duration = .seconds(4),
          makeSession: ((DictationProvider) -> any DictationSpeechSession)? = nil,
          makeMicrophone: @escaping () -> any DictationAudioSource = { DictationMicrophone() },
          makeTarget: @escaping () throws -> any DictationFinalInserting = { try DictationTextTarget.capture() },
@@ -155,7 +157,9 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
          makePasteTarget: @escaping () -> (any DictationFallbackPasting)? = { DictationPasteFallback.capture() },
          wechatStandby: (any WeChatStandbyControlling)? = nil) {
         self.preferencesURL = preferencesURL; self.showsHUD = showsHUD
-        self.recognitionBudget = recognitionBudget; self.deliveryBudget = deliveryBudget
+        self.recognitionBudget = recognitionBudget
+        self.recognitionTotalBudget = recognitionTotalBudget
+        self.deliveryBudget = deliveryBudget
         history = DictationHistory(preferencesURL: preferencesURL)
         self.makeSession = makeSession ?? { $0.makeSession() }
         self.makeMicrophone = makeMicrophone; self.makeTarget = makeTarget; self.copyFinal = copyFinal
@@ -414,7 +418,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
             finalTextToWrite = final
             disarmEscape()
             display(final)
-            finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil
+            finishTimer?.cancel(); finishTimer = nil
+            recognitionDeadline = nil; recognitionTotalDeadline = nil
             try await completeFinal(final, id: id)
             return
         }
@@ -589,13 +594,21 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     }
 
     private func watchRecognition(id: UUID) {
+        recognitionTotalDeadline = ContinuousClock.now + recognitionTotalBudget
         noteRecognitionProgress()
         finishTimer = Task { [weak self] in
             while let deadline = self?.recognitionDeadline {
-                do { try await ContinuousClock().sleep(until: deadline) } catch { return }
-                guard !Task.isCancelled, let self, self.generation == id,
-                      let latestDeadline = self.recognitionDeadline else { return }
-                if ContinuousClock.now >= latestDeadline {
+                let sleepUntil = self?.recognitionTotalDeadline.map { min($0, deadline) } ?? deadline
+                do { try await ContinuousClock().sleep(until: sleepUntil) } catch { return }
+                guard !Task.isCancelled, let self, self.generation == id else { return }
+                let now = ContinuousClock.now
+                if let totalDeadline = self.recognitionTotalDeadline, now >= totalDeadline {
+                    let message = "等待语音定稿超过最长等待时间，已停止；草稿保留在面板。"
+                    self.failSession(PluginError.network(message), message: message)
+                    return
+                }
+                guard let latestDeadline = self.recognitionDeadline else { return }
+                if now >= latestDeadline {
                     let message = "持续未收到语音定稿进展，等待超时。"
                     self.failSession(PluginError.network(message), message: message)
                     return
@@ -624,7 +637,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     }
     private func releaseResources() {
         generation = nil; gesture = nil; pasteTarget = nil; disarmEscape(); stopMeter()
-        finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil; resolveDelivery()
+        finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil
+        recognitionTotalDeadline = nil; resolveDelivery()
         if let microphone { microphone.stop(); refreshAudioDiagnostics(microphone) }
         microphone = nil
         session?.cancel(); session = nil
