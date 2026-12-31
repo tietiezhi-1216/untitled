@@ -42,7 +42,7 @@ private struct MusicWorkspace: View {
         } content: {
             VStack(spacing: 0) {
                 FeatureTabContent(page: page) { tab in
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         switch tab {
                         case .search: searchPage
                         case .history: historyPage
@@ -56,8 +56,6 @@ private struct MusicWorkspace: View {
                         case .sources: sourcesPage
                         }
                     }
-                    .padding(.horizontal, PanelLayout.contentInset)
-                    .padding(.bottom, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 MusicPlayerBar(playback: model.playback)
@@ -83,17 +81,20 @@ private struct MusicWorkspace: View {
 
     @ViewBuilder private var searchPage: some View {
         if let playlist {
-            HStack {
+            HStack(spacing: 10) {
                 Button("返回搜索", systemImage: "chevron.left") {
                     self.playlist = nil
                     loadingPlaylist = false
                 }
+                .panelGlassButton(capsule: true)
                 Text(playlist.name).font(.headline).lineLimit(1)
-                Spacer()
+                Spacer(minLength: 8)
                 if let first = playlist.tracks.first {
                     Button("播放全部", systemImage: "play.fill") { model.playback.play(playlist.tracks, startingAt: first.id) }
+                        .panelGlassButton(capsule: true)
                 }
             }
+            .padding(.horizontal, PanelLayout.contentInset)
             if loadingPlaylist {
                 ProgressView("正在加载歌单…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -124,6 +125,7 @@ private struct MusicWorkspace: View {
                     }
                 }
                 Button("搜索", systemImage: "magnifyingglass", action: model.search)
+                    .panelGlassButton(capsule: true)
                     .disabled(MusicCatalog.trimmed(model.query) == nil)
                 Picker("搜索类型", selection: $searchKind) {
                     ForEach(SearchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -132,6 +134,7 @@ private struct MusicWorkspace: View {
                 .labelsHidden()
                 .frame(width: 118)
             }
+            .padding(.horizontal, PanelLayout.contentInset)
             searchResults
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -147,34 +150,30 @@ private struct MusicWorkspace: View {
             if searchKind == .songs, !matches.songs.isEmpty {
                 trackList(matches.songs)
             } else if searchKind == .playlists, !matches.playlists.isEmpty {
-                List(matches.playlists) { item in
-                    Button {
-                        playlist = item
-                        if item.id.hasPrefix("online:") {
-                            loadingPlaylist = true
-                            let targetID = item.id
-                            Task {
-                                let loaded = await model.loadPlaylist(item)
-                                if playlist?.id == targetID {
-                                    playlist = loaded
-                                    loadingPlaylist = false
+                PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(matches.playlists.enumerated()), id: \.element.id) { index, item in
+                            MusicPlaylistRow(item: item) {
+                                playlist = item
+                                if item.id.hasPrefix("online:") {
+                                    loadingPlaylist = true
+                                    let targetID = item.id
+                                    Task {
+                                        let loaded = await model.loadPlaylist(item)
+                                        if playlist?.id == targetID {
+                                            playlist = loaded
+                                            loadingPlaylist = false
+                                        }
+                                    }
                                 }
                             }
+                            if index + 1 < matches.playlists.count {
+                                Divider().opacity(0.35).padding(.horizontal, 10)
+                            }
                         }
-                    } label: {
-                        HStack {
-                            Label(item.name, systemImage: "music.note.list")
-                            Spacer()
-                            Text("\(item.trackCount ?? item.tracks.count) 首").foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right").font(.caption)
-                        }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, 5)
+                    .padding(.bottom, 8)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             } else {
                 ContentUnavailableView("没有匹配的\(searchKind.rawValue)", systemImage: "magnifyingglass")
             }
@@ -189,7 +188,12 @@ private struct MusicWorkspace: View {
                 ContentUnavailableView("还没有播放历史", systemImage: "clock.arrow.circlepath")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Button("清空历史", systemImage: "trash") { confirmingClear = true }
+                HStack {
+                    Button("清空历史", systemImage: "trash") { confirmingClear = true }
+                        .panelGlassButton(capsule: true)
+                    Spacer()
+                }
+                .padding(.horizontal, PanelLayout.contentInset)
                 trackList(library.history)
             }
         }
@@ -199,13 +203,16 @@ private struct MusicWorkspace: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Button("添加音源", systemImage: "plus") { importKind = .script }
+                    .panelGlassButton(capsule: true)
                     .disabled(model.importing || library.loadFailed)
                 Button("添加曲库", systemImage: "music.note.list") { importKind = .catalog }
+                    .panelGlassButton(capsule: true)
                     .disabled(model.importing || library.loadFailed)
                 Spacer(minLength: 0)
                 if model.importing {
                     ProgressView().controlSize(.small).accessibilityLabel("正在添加")
                     Button("取消添加", action: model.cancelImport)
+                        .panelGlassButton(capsule: true)
                 } else {
                     Picker("优先音质", selection: Binding(
                         get: { library.preferredQuality },
@@ -218,6 +225,7 @@ private struct MusicWorkspace: View {
                     .frame(width: 170)
                 }
             }
+            .padding(.horizontal, PanelLayout.contentInset)
             if library.loadFailed {
                 ContentUnavailableView {
                     Label("无法读取音乐资料", systemImage: "exclamationmark.circle")
@@ -232,74 +240,51 @@ private struct MusicWorkspace: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let selectedID = library.selectedScript?.id
-                List {
-                    if !library.scriptSources.isEmpty {
-                        Section("洛雪音源（单选）") {
-                            ForEach(library.scriptSources) { source in
+                PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if !library.scriptSources.isEmpty {
+                            sectionHeading("洛雪音源（单选）")
+                            ForEach(Array(library.scriptSources.enumerated()), id: \.element.id) { index, source in
                                 let active = source.id == selectedID
-                                HStack(spacing: 10) {
-                                    Button {
-                                        model.selectScript(source)
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                                                .frame(width: 22)
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                HStack(spacing: 6) {
-                                                    Text(source.name).lineLimit(1)
-                                                    if let version = source.version, !version.isEmpty {
-                                                        Text(version).font(.caption).foregroundStyle(.secondary)
-                                                    }
-                                                    if active {
-                                                        Text(model.activeSourceState.label)
-                                                            .font(.caption)
-                                                            .foregroundStyle(activeStateColor)
-                                                    }
-                                                }
-                                                Text(sourceSubtitle(for: source))
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer(minLength: 8)
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    Button("移除音源", systemImage: "trash") { removing = source }
-                                        .labelStyle(.iconOnly)
-                                        .buttonStyle(.borderless)
-                                        .help("移除「\(source.name)」")
+                                MusicSourceRow(
+                                    source: source,
+                                    active: active,
+                                    stateLabel: active ? model.activeSourceState.label : nil,
+                                    stateColor: activeStateColor,
+                                    subtitle: sourceSubtitle(for: source),
+                                    onSelect: { model.selectScript(source) },
+                                    onRemove: { removing = source }
+                                )
+                                if index + 1 < library.scriptSources.count {
+                                    Divider().opacity(0.35).padding(.horizontal, 10)
                                 }
-                                .padding(.vertical, 5)
+                            }
+                        }
+                        if !library.catalogSources.isEmpty {
+                            sectionHeading("本地曲库")
+                                .padding(.top, library.scriptSources.isEmpty ? 0 : 14)
+                            ForEach(Array(library.catalogSources.enumerated()), id: \.element.id) { index, source in
+                                MusicCatalogRow(source: source, onRemove: { removing = source })
+                                if index + 1 < library.catalogSources.count {
+                                    Divider().opacity(0.35).padding(.horizontal, 10)
+                                }
                             }
                         }
                     }
-                    if !library.catalogSources.isEmpty {
-                        Section("本地曲库") {
-                            ForEach(library.catalogSources) { source in
-                                HStack(spacing: 10) {
-                                    Image(systemName: "music.note.list").frame(width: 22).foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(source.name).lineLimit(1)
-                                        Text("曲库").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button("移除曲库", systemImage: "trash") { removing = source }
-                                        .labelStyle(.iconOnly)
-                                        .buttonStyle(.borderless)
-                                        .help("移除「\(source.name)」")
-                                }
-                                .padding(.vertical, 5)
-                            }
-                        }
-                    }
+                    .padding(.bottom, 8)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
+    }
+
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var activeStateColor: Color {
@@ -321,47 +306,227 @@ private struct MusicWorkspace: View {
     private func trackList(_ tracks: [MusicTrack]) -> some View {
         let sameQueue = model.playback.matchesQueue(tracks)
         let favorites = library.favoriteIDs
-        return List(tracks) { track in
-            let current = sameQueue && model.playback.track?.id == track.id
-            let playing = current && model.playback.isTryingToPlay
-            let favorite = favorites.contains(track.id)
-            HStack(spacing: 12) {
-                Button {
-                    if current { model.playback.toggle() }
-                    else { model.playback.play(tracks, startingAt: track.id) }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 22)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(track.title).lineLimit(1)
-                            HStack(spacing: 6) {
-                                if let badge = MusicPlatform.displayName(for: track.platform) {
-                                    Text(badge)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
+        return PanelGalleryScroll(leadingInset: PanelLayout.contentInset, trailingInset: PanelLayout.contentInset) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                    let current = sameQueue && model.playback.track?.id == track.id
+                    let playing = current && model.playback.isTryingToPlay
+                    let favorite = favorites.contains(track.id)
+                    MusicTrackRow(
+                        track: track,
+                        current: current,
+                        playing: playing,
+                        favorite: favorite,
+                        onPlay: {
+                            if current { model.playback.toggle() }
+                            else { model.playback.play(tracks, startingAt: track.id) }
+                        },
+                        onToggleFavorite: {
+                            model.perform { try library.toggleFavorite(track) }
                         }
-                        Spacer(minLength: 8)
-                        if track.duration > 0 {
-                            Text(musicTime(Double(track.duration))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    )
+                    if index + 1 < tracks.count {
+                        Divider().opacity(0.35).padding(.horizontal, 10)
+                    }
+                }
+            }
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+private struct MusicTrackRow: View {
+    let track: MusicTrack
+    let current: Bool
+    let playing: Bool
+    let favorite: Bool
+    let onPlay: () -> Void
+    let onToggleFavorite: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 10) {
+            Button(action: onPlay) {
+                HStack(spacing: 10) {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(current ? Color.accentColor : Color.secondary)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(track.title)
+                            .font(.body.weight(current ? .semibold : .regular))
+                            .foregroundStyle(current ? Color.accentColor : Color.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            if let badge = MusicPlatform.displayName(for: track.platform) {
+                                Text(badge)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            Text(track.artist)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 8)
+                    if track.duration > 0 {
+                        Text(musicTime(Double(track.duration)))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(playing ? "暂停" : "播放") \(track.title)")
-                Button(favorite ? "取消收藏" : "收藏", systemImage: favorite ? "star.fill" : "star") {
-                    model.perform { try library.toggleFavorite(track) }
-                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(playing ? "暂停" : "播放") \(track.title)")
+
+            Button(favorite ? "取消收藏" : "收藏", systemImage: favorite ? "star.fill" : "star", action: onToggleFavorite)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-            }
-            .padding(.vertical, 6)
+                .foregroundStyle(favorite ? Color.orange : Color.secondary)
+                .frame(width: 26, height: 26)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(rowFill, in: shape)
+        .onHover { hovered = $0 }
+    }
+
+    private var rowFill: Color {
+        if current { return Color.accentColor.opacity(0.14) }
+        if hovered { return Color.primary.opacity(0.065) }
+        return .clear
+    }
+}
+
+private struct MusicPlaylistRow: View {
+    let item: MusicPlaylist
+    let action: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "music.note.list")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                Text(item.name).lineLimit(1)
+                Spacer(minLength: 8)
+                Text("\(item.trackCount ?? item.tracks.count) 首")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+            .background(hovered ? Color.primary.opacity(0.065) : .clear, in: shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct MusicSourceRow: View {
+    let source: MusicSourceEntry
+    let active: Bool
+    let stateLabel: String?
+    let stateColor: Color
+    let subtitle: String
+    let onSelect: () -> Void
+    let onRemove: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 10) {
+            Button(action: onSelect) {
+                HStack(spacing: 10) {
+                    Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(source.name)
+                                .font(.body.weight(active ? .medium : .regular))
+                                .lineLimit(1)
+                            if let version = source.version, !version.isEmpty {
+                                Text(version)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let stateLabel {
+                                Text(stateLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(stateColor)
+                            }
+                        }
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button("移除音源", systemImage: "trash", action: onRemove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .help("移除「\(source.name)」")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(rowFill, in: shape)
+        .onHover { hovered = $0 }
+    }
+
+    private var rowFill: Color {
+        if active { return Color.accentColor.opacity(0.12) }
+        if hovered { return Color.primary.opacity(0.065) }
+        return .clear
+    }
+}
+
+private struct MusicCatalogRow: View {
+    let source: MusicSourceEntry
+    let onRemove: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 10) {
+            Image(systemName: "music.note.list")
+                .frame(width: 22)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(source.name).lineLimit(1)
+                Text("曲库").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("移除曲库", systemImage: "trash", action: onRemove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .help("移除「\(source.name)」")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(hovered ? Color.primary.opacity(0.065) : .clear, in: shape)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -415,45 +580,99 @@ private struct MusicImportSheet: View {
 
 private struct MusicPlayerBar: View {
     let playback: MusicPlayback
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @ViewState private var scrubPosition: Double?
 
     var body: some View {
         if let track = playback.track {
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(track.title).font(.callout.weight(.semibold)).lineLimit(1)
-                        Text(status(for: track)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            let shape = RoundedRectangle(cornerRadius: PanelLayout.floatingRailCornerRadius, style: .continuous)
+            floatingSurface(in: shape) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title)
+                                .font(.callout.weight(.semibold))
+                                .lineLimit(1)
+                            Text(status(for: track))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 10)
+                        HStack(spacing: 6) {
+                            Button(playback.mode.title, systemImage: playback.mode.symbol) { playback.cycleMode() }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .help(playback.mode.title)
+                            Button("上一首", systemImage: "backward.end.fill") { playback.skip(-1) }
+                                .buttonStyle(.borderless)
+                                .frame(width: 28, height: 28)
+                                .disabled(!playback.hasPrevious)
+                            Button(playTitle, systemImage: playSymbol, action: playback.toggle)
+                                .panelGlassButton(prominent: true, circular: true)
+                            Button("下一首", systemImage: "forward.end.fill") { playback.skip(1) }
+                                .buttonStyle(.borderless)
+                                .frame(width: 28, height: 28)
+                                .disabled(!playback.hasNext)
+                        }
+                        .labelStyle(.iconOnly)
                     }
-                    Spacer(minLength: 10)
-                    Button(playback.mode.title, systemImage: playback.mode.symbol) { playback.cycleMode() }
-                        .buttonStyle(.borderless)
-                        .help(playback.mode.title)
-                    Button("上一首", systemImage: "backward.end.fill") { playback.skip(-1) }
-                        .disabled(!playback.hasPrevious)
-                    Button(playTitle, systemImage: playSymbol, action: playback.toggle)
-                        .buttonStyle(.borderedProminent)
-                    Button("下一首", systemImage: "forward.end.fill") { playback.skip(1) }
-                        .disabled(!playback.hasNext)
-                }
-                .labelStyle(.iconOnly)
-                HStack(spacing: 8) {
-                    Text(musicTime(scrubPosition ?? playback.elapsed))
-                    Slider(value: progress, in: 0...max(1, playback.duration), onEditingChanged: scrub) {
-                        Text("播放进度")
+                    HStack(spacing: 10) {
+                        Text(musicTime(scrubPosition ?? playback.elapsed))
+                            .frame(minWidth: 34, alignment: .trailing)
+                        Slider(value: progress, in: 0...max(1, playback.duration), onEditingChanged: scrub) {
+                            EmptyView()
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .disabled(!playback.canSeek)
+                        .accessibilityLabel("播放进度")
+                        Text(musicTime(playback.duration))
+                            .frame(minWidth: 34, alignment: .leading)
                     }
-                    .controlSize(.small)
-                    .disabled(!playback.canSeek)
-                    Text(musicTime(playback.duration))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
             }
-            .padding(.horizontal, PanelLayout.contentInset)
-            .padding(.vertical, 11)
-            .background(.bar)
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
             .onChange(of: track.id) { _, _ in scrubPosition = nil }
         }
+    }
+
+    @ViewBuilder
+    private func floatingSurface<Content: View>(in shape: RoundedRectangle, @ViewBuilder content: () -> Content) -> some View {
+        #if compiler(>=6.2)
+        if !reduceTransparency, #available(macOS 26, *) {
+            content()
+                .glassEffect(.regular, in: shape)
+        } else {
+            fallbackSurface(in: shape, content: content)
+        }
+        #else
+        fallbackSurface(in: shape, content: content)
+        #endif
+    }
+
+    private func fallbackSurface<Content: View>(in shape: RoundedRectangle, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .background {
+                if reduceTransparency {
+                    shape.fill(Color(nsColor: .windowBackgroundColor))
+                } else {
+                    shape.fill(.regularMaterial)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.28 : 0.12))
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
     }
 
     private func status(for track: MusicTrack) -> String {

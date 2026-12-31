@@ -749,17 +749,25 @@ private enum LXAudioProbe {
         guard [200, 206].contains(http.statusCode) else { return .failed }
         let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if badContentPrefixes.contains(where: { contentType.hasPrefix($0) }) { return .failed }
-        var received = 0
+        var sample = Data()
         do {
-            for try await _ in bytes {
-                received += 1
-                if received >= 16 { break }
+            for try await byte in bytes {
+                sample.append(byte)
+                if sample.count >= 32 { break }
             }
         } catch {
-            if received < 16 { return .failed }
+            if sample.count < 16 { return .failed }
         }
-        guard received > 0, let finalURL = request.url else { return .failed }
+        guard !sample.isEmpty, !looksLikeTextError(sample), let finalURL = request.url else { return .failed }
         return .playable(finalURL)
+    }
+
+    private static func looksLikeTextError(_ data: Data) -> Bool {
+        let prefix = String(decoding: data.prefix(32), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return prefix.hasPrefix("<!doctype") || prefix.hasPrefix("<html") || prefix.hasPrefix("<?xml")
+            || prefix.hasPrefix("{\"") || prefix.hasPrefix("[{\"")
     }
 
     private static func curlProbe(_ request: URLRequest, address: String?, timeout: Int, proxy: String?) async -> ProbeResult {
@@ -790,7 +798,7 @@ private enum LXAudioProbe {
         if (300...399).contains(parsed.status), let location = parsed.headers["location"], !location.isEmpty {
             return .redirect(location)
         }
-        guard [200, 206].contains(parsed.status), !parsed.body.isEmpty else { return .failed }
+        guard [200, 206].contains(parsed.status), !parsed.body.isEmpty, !looksLikeTextError(parsed.body) else { return .failed }
         let contentType = (parsed.headers["content-type"] ?? "").lowercased()
         if badContentPrefixes.contains(where: { contentType.hasPrefix($0) }) { return .failed }
         return .playable(url)
