@@ -12,7 +12,7 @@ enum LXMusicSource {
     private static let helperIdentifier = "com.untitled.app.lx-music-source"
     private static let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/UntitledLXMusicSource")
     private static let active = OSAllocatedUnfairLock(initialState: 0)
-    private static let scriptLimit = 512 * 1024
+    private static let scriptLimit = 2 * 1024 * 1024
     private static let infoLimit = 32 * 1024
     private static let frameLimit = 512 * 1024
 
@@ -24,7 +24,7 @@ enum LXMusicSource {
         try await resolve(script, platform: platform, musicInfo: musicInfo, quality: quality, helperURL: helper)
     }
 
-    static func inspect(_ script: Data, helperURL: URL, deadline: Duration = .seconds(10)) async throws -> LXSourceCapabilities {
+    static func inspect(_ script: Data, helperURL: URL, deadline: Duration = .seconds(30)) async throws -> LXSourceCapabilities {
         let reply = try await run(.init(operation: .inspect, script: scriptText(script)), helperURL: helperURL, deadline: deadline)
         guard reply.kind == .capabilities, let platforms = reply.platforms,
               !platforms.isEmpty, platforms.keys.allSatisfy({ platformsAllowed.contains($0) }),
@@ -35,7 +35,7 @@ enum LXMusicSource {
     }
 
     static func resolve(_ script: Data, platform: String, musicInfo: Data, quality: String,
-                        helperURL: URL, deadline: Duration = .seconds(10)) async throws -> URL {
+                        helperURL: URL, deadline: Duration = .seconds(30)) async throws -> URL {
         guard platformsAllowed.contains(platform), qualitiesAllowed.contains(quality) else { throw Failure.unsupported }
         guard musicInfo.count <= infoLimit, let info = String(data: musicInfo, encoding: .utf8),
               (try? JSONSerialization.jsonObject(with: musicInfo)) is [String: Any] else { throw Failure.musicInfo }
@@ -71,7 +71,7 @@ enum LXMusicSource {
         let child = try LXProcess(helperURL)
         return try await child.bounded(by: deadline) {
             try await child.send(payload)
-            return try await listen(to: child, allowNetwork: payload.operation == .resolve)
+            return try await listen(to: child, allowNetwork: true)
         }
     }
 
@@ -101,7 +101,7 @@ enum LXMusicSource {
 
     private static func readReply(from child: LXProcess, allowNetwork: Bool,
                                   requests: inout [Int: Task<Void, Never>]) async throws -> Reply {
-        for _ in 0..<24 {
+        for _ in 0..<256 {
             try Task.checkCancellation()
             let line = try await child.readLine(limit: frameLimit)
             guard let reply = try? JSONDecoder().decode(Reply.self, from: line) else { throw Failure.helper }
@@ -111,7 +111,7 @@ enum LXMusicSource {
             case .cancel:
                 if let id = reply.id { requests[id]?.cancel() }
             case .request:
-                guard let id = reply.id, id > 0, requests[id] == nil, requests.count < 6 else { throw Failure.request }
+                guard let id = reply.id, id > 0, requests[id] == nil, requests.count < 16 else { throw Failure.request }
                 guard allowNetwork, let request = reply.request else {
                     try await child.send(LXHTTPResponse(id: id, error: true))
                     continue
@@ -150,7 +150,7 @@ enum LXMusicSource {
         var errorDescription: String? {
             switch self {
             case .helper: "无法启动隔离的 LX 音源助手，请重新安装 Untitled。"
-            case .scriptFile: "请选择不超过 512 KiB 的 UTF-8 LX JavaScript 文件。"
+            case .scriptFile: "请选择不超过 2 MiB 的 UTF-8 LX JavaScript 文件。"
             case .script: "LX 音源脚本执行失败，请检查脚本。"
             case .musicInfo: "这首歌曲的 LX 播放信息无效。"
             case .noPlayback: "LX 音源脚本没有声明可用的在线播放平台和音质。"
@@ -187,8 +187,9 @@ private struct LXPublicHTTPS {
 
     init?(_ raw: String) {
         guard raw.utf8.count <= 8192, raw.utf8.allSatisfy({ $0 > 32 && $0 != 127 && $0 != 92 }),
-              let parsed = URLComponents(string: raw), parsed.scheme?.lowercased() == "https",
-              parsed.user == nil, parsed.password == nil, parsed.port == nil || parsed.port == 443,
+              let parsed = URLComponents(string: raw),
+              let scheme = parsed.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              parsed.user == nil, parsed.password == nil,
               let name = parsed.host?.lowercased(), let encodedName = parsed.percentEncodedHost?.lowercased(),
               encodedName == name, name.utf8.count <= 253, let url = parsed.url else { return nil }
         let labels = name.split(separator: ".", omittingEmptySubsequences: false)
@@ -247,7 +248,7 @@ private struct LXPublicHTTPS {
 }
 
 enum LXHTTPSRoute: Equatable {
-    case direct, systemProxy
+    case direct, systemProxy(String, Int)
 
     fileprivate static func current(for url: URL) throws -> Self {
         guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
@@ -271,7 +272,9 @@ enum LXHTTPSRoute: Equatable {
                   let port = rule[kCFProxyPortNumberKey as String] as? Int, (1...65535).contains(port) else { return false }
             return rule[kCFProxyUsernameKey as String] == nil && rule[kCFProxyPasswordKey as String] == nil
         }) else { return nil }
-        return .systemProxy
+        guard let first = rules.first, let host = first[kCFProxyHostNameKey as String] as? String,
+              let port = first[kCFProxyPortNumberKey as String] as? Int else { return nil }
+        return .systemProxy(host, port)
     }
 
     static func proxyConfiguration(timeout: TimeInterval) -> URLSessionConfiguration {
@@ -317,20 +320,24 @@ private final class LXProxySessionDelegate: NSObject, URLSessionTaskDelegate {
 private enum LXHTTP {
     private static let bodyLimit = 512 * 1024
     private static let headerLimit = 24 * 1024
-    private static let allowedHeaders = ["accept", "accept-language", "content-type"]
+    private static let blockedHeaders: Set<String> = ["host", "content-length", "connection", "proxy-authorization",
+                                                      "proxy-connection", "transfer-encoding"]
 
     static func send(_ request: LXHTTPRequest, id: Int) async throws -> LXHTTPResponse {
         let method = request.method.uppercased()
         guard ["GET", "HEAD", "POST"].contains(method),
-              request.headers.count <= 24, (100...5000).contains(request.timeout),
+              request.headers.count <= 24, (100...30000).contains(request.timeout),
               let destination = LXPublicHTTPS(request.url) else { throw LXMusicSource.Failure.request }
         let route = try LXHTTPSRoute.current(for: destination.url)
         let timeout = Double(request.timeout) / 1000
         var outbound = URLRequest(url: destination.url, timeoutInterval: timeout)
         outbound.httpMethod = method
         outbound.setValue("Untitled", forHTTPHeaderField: "User-Agent")
-        for (key, value) in request.headers where allowedHeaders.contains(key.lowercased()) {
-            guard value.utf8.count <= 1024, value.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) else { throw LXMusicSource.Failure.request }
+        for (key, value) in request.headers {
+            let name = key.lowercased()
+            guard !blockedHeaders.contains(name), !name.isEmpty, name.utf8.count <= 64,
+                  name.utf8.allSatisfy({ $0 > 32 && $0 < 127 && $0 != 58 }),
+                  value.utf8.count <= 1024, value.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) else { throw LXMusicSource.Failure.request }
             outbound.setValue(value, forHTTPHeaderField: key)
         }
         if let body = request.body {
@@ -342,7 +349,11 @@ private enum LXHTTP {
         switch route {
         case .direct:
             return try await direct(outbound, id: id, address: address, timeout: request.timeout)
-        case .systemProxy:
+        case .systemProxy(let host, let port):
+            // URLSession is subject to App Transport Security, so plain HTTP requests use curl with the same proxy.
+            if destination.url.scheme?.lowercased() == "http" {
+                return try await direct(outbound, id: id, address: address, timeout: request.timeout, proxy: "\(host):\(port)")
+            }
             return try await proxied(outbound, id: id, timeout: timeout)
         }
     }
@@ -365,14 +376,19 @@ private enum LXHTTP {
         return .init(id: id, statusCode: http.statusCode, headers: safeHeaders, body: String(decoding: body, as: UTF8.self))
     }
 
-    private static func direct(_ request: URLRequest, id: Int, address: String, timeout: Int) async throws -> LXHTTPResponse {
+    private static func direct(_ request: URLRequest, id: Int, address: String, timeout: Int, proxy: String? = nil) async throws -> LXHTTPResponse {
         guard let url = request.url, let method = request.httpMethod else { throw LXMusicSource.Failure.request }
-        let port = url.port ?? 443
+        let secure = url.scheme?.lowercased() != "http"
+        let port = url.port ?? (secure ? 443 : 80)
         let endpoint = address.contains(":") ? "[\(address)]" : address
-        var configuration = ["silent", "globoff", "include", "compressed", "proto = \"=https\"", "max-redirs = 0",
+        var configuration = ["silent", "globoff", "include", "compressed", "proto = \"=http,https\"", "max-redirs = 0",
                              "max-time = \(request.timeoutInterval)", "max-filesize = \(bodyLimit)"]
         configuration.append(option("url", url.absoluteString))
-        configuration.append(option("connect-to", ":\(port):\(endpoint):\(port)"))
+        if let proxy {
+            configuration.append(option("proxy", "http://\(proxy)"))
+        } else {
+            configuration.append(option("connect-to", ":\(port):\(endpoint):\(port)"))
+        }
         configuration.append(option("request", method))
         if method == "HEAD" { configuration.append("head") }
         for (key, value) in request.allHTTPHeaderFields ?? [:] { configuration.append(option("header", "\(key): \(value)")) }
@@ -419,14 +435,13 @@ private enum LXHTTP {
     }
 
     private static func responseHeaders(_ headers: [(String, String)], status: Int) throws -> [String: String] {
-        guard (200...599).contains(status), ![401, 403, 407, 429].contains(status) else { throw LXMusicSource.Failure.request }
+        guard (200...599).contains(status) else { throw LXMusicSource.Failure.request }
         var size = 0
         var safe: [String: String] = [:]
         for (key, value) in headers {
             size += key.utf8.count + value.utf8.count
             guard size <= headerLimit else { throw LXMusicSource.Failure.request }
             let name = key.lowercased()
-            if ["cf-mitigated", "www-authenticate", "proxy-authenticate"].contains(name) { throw LXMusicSource.Failure.request }
             if name != "set-cookie", name != "set-cookie2" { safe[name] = value }
         }
         return safe

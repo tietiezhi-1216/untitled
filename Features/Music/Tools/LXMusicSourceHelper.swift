@@ -14,8 +14,8 @@ private enum LXMusicSourceHelper {
             exit(1)
         }
         // Keep limits active even if the host exits unexpectedly.
-        alarm(14)
-        var cpuLimit = rlimit(rlim_cur: 8, rlim_max: 8)
+        alarm(60)
+        var cpuLimit = rlimit(rlim_cur: 30, rlim_max: 30)
         guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { exit(1) }
         let monitor = memoryMonitor()
         defer { monitor.cancel() }
@@ -24,7 +24,7 @@ private enum LXMusicSourceHelper {
         guard let packet = try? input.line(wait: -1),
               let data = packet.data(using: .utf8),
               let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              payload.script.utf8.count <= 512 * 1024,
+              payload.script.utf8.count <= 2 * 1024 * 1024,
               let context = JSContext() else { return }
 
         let post: @convention(block) (String) -> Void = { line in

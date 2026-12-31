@@ -79,8 +79,8 @@ let lxMusicSourceShim = #"""
         catch (_) { fail('script'); }
       }
     });
-    if (operation?.operation === 'inspect' || typeof url !== 'string' || url.length > maxURL ||
-        ++requestCount > 6 || requests.size >= 2) {
+    if (typeof url !== 'string' || url.length > maxURL ||
+        ++requestCount > 60 || requests.size >= 8) {
       reject();
       return cancel;
     }
@@ -114,7 +114,7 @@ let lxMusicSourceShim = #"""
       id = ++nextID;
       requests.set(id, callback);
       emit('request', { id, request: { url, method, headers, body,
-        timeout: Number.isFinite(input.timeout) ? Math.trunc(Math.min(5000, Math.max(100, input.timeout))) : 5000 } });
+        timeout: Number.isFinite(input.timeout) ? Math.trunc(Math.min(30000, Math.max(100, input.timeout))) : 5000 } });
     } catch (_) { requests.delete(id); reject(); }
     return cancel;
   }

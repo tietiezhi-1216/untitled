@@ -39,7 +39,7 @@ final class MusicModel {
     func search() {
         guard active else { return }
         cancelSearch()
-        guard let text = MusicCatalog.trimmed(query), hasCatalog else { return }
+        guard let text = MusicCatalog.trimmed(query) else { return }
         guard text.count <= 100, text.utf8.count <= 400 else {
             searchState = .failed("请输入不超过 100 个字符的关键词。")
             return
@@ -48,8 +48,10 @@ final class MusicModel {
         searchState = .searching
         searchTask = Task { [weak self] in
             do {
-                let matches = try await Self.find(text, in: files)
+                var matches = try await Self.find(text, in: files)
+                let online = await Self.searchOnline(text)
                 try Task.checkCancellation()
+                matches.songs = Array(MusicCatalog.uniqueTracks(matches.songs + online).prefix(100))
                 self?.searchState = .results(matches)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -131,6 +133,35 @@ final class MusicModel {
                 .prefix(max(0, 50 - results.playlists.count)))
         }
         return results
+    }
+
+    private nonisolated static func searchOnline(_ text: String) async -> [MusicTrack] {
+        guard var components = URLComponents(string: "https://music.163.com/api/cloudsearch/pc") else { return [] }
+        components.queryItems = [URLQueryItem(name: "s", value: text), URLQueryItem(name: "type", value: "1"),
+                                 URLQueryItem(name: "limit", value: "30"), URLQueryItem(name: "offset", value: "0")]
+        guard let url = components.url else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        request.setValue("Untitled", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]] else { return [] }
+        return songs.compactMap { song in
+            guard let id = song["id"] as? Int, let name = song["name"] as? String, !name.isEmpty else { return nil }
+            let artists = (song["ar"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            let artist = artists.joined(separator: " / ")
+            let duration = ((song["dt"] as? Int) ?? 0) / 1000
+            let album = song["al"] as? [String: Any] ?? [:]
+            let info: [String: Any] = ["songmid": String(id), "name": name, "singer": artist, "source": "wy",
+                                       "img": album["picUrl"] as? String ?? "",
+                                       "albumId": String((album["id"] as? Int) ?? 0), "typeUrl": [String: String]()]
+            guard let encoded = try? JSONSerialization.data(withJSONObject: info, options: .sortedKeys) else { return nil }
+            return MusicTrack(id: "wy:\(id)", title: name, artist: artist, duration: duration,
+                              platform: "wy", musicInfo: encoded, url: nil, catalogID: nil)
+        }
     }
 
     private static func resolve(_ track: MusicTrack, in library: MusicLibrary) async throws -> URL {
