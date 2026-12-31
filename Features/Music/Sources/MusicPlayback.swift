@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Observation
+import UntitledCore
 
 @MainActor @Observable
 final class MusicPlayback {
@@ -38,6 +39,8 @@ final class MusicPlayback {
     }
 
     private static let maxConsecutiveAutoSkips = 5
+    private static let bufferingStallTimeout: Duration = .seconds(18)
+    private static let playbackProgressStallLimit: TimeInterval = 12
 
     private(set) var phase: Phase = .idle
     private(set) var track: MusicTrack?
@@ -53,19 +56,25 @@ final class MusicPlayback {
     @ObservationIgnored private let didStart: (MusicTrack) -> Void
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var autoSkipTask: Task<Void, Never>?
+    @ObservationIgnored private var stallWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var lastProgressTime = Date.distantPast
+    @ObservationIgnored private var lastObservedElapsed = -1.0
     @ObservationIgnored private var recordedStart = false
     @ObservationIgnored private var retriedCurrent = false
     @ObservationIgnored private var consecutiveFailures = 0
+    @ObservationIgnored private var pausedByAudioCapture = false
     @ObservationIgnored private var active = true
     @ObservationIgnored private var player: AVPlayer?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var observers: [AnyCancellable] = []
+    @ObservationIgnored private var captureObservers: [AnyCancellable] = []
     @ObservationIgnored private var playbackID = UUID()
 
     init(resolve: @escaping @MainActor (MusicTrack, Bool) async throws -> (url: URL, note: String?),
          didStart: @escaping (MusicTrack) -> Void = { _ in }) {
         self.resolve = resolve
         self.didStart = didStart
+        observeAudioCaptureCoordination()
     }
 
     var isTryingToPlay: Bool { phase == .playing || phase == .buffering }
@@ -79,6 +88,7 @@ final class MusicPlayback {
 
     func play(_ tracks: [MusicTrack], startingAt id: String) {
         guard active, let start = tracks.firstIndex(where: { $0.id == id }) else { return }
+        pausedByAudioCapture = false
         queue = tracks
         consecutiveFailures = 0
         startTrack(at: start, forceRefresh: false)
@@ -86,6 +96,7 @@ final class MusicPlayback {
 
     func toggle() {
         guard active, let index else { return }
+        pausedByAudioCapture = false
         guard let player else {
             if phase == .buffering {
                 releasePlayer()
@@ -97,16 +108,19 @@ final class MusicPlayback {
             return
         }
         if isTryingToPlay {
+            cancelStallWatchdog()
             phase = .paused
             player.pause()
         } else {
             phase = .buffering
+            armBufferingWatchdog(id: playbackID)
             player.play()
         }
     }
 
     func skip(_ offset: Int) {
         guard active, let index, !queue.isEmpty else { return }
+        pausedByAudioCapture = false
         consecutiveFailures = 0
         if offset > 0 {
             if let next = nextIndex(for: index, manual: true) {
@@ -124,15 +138,19 @@ final class MusicPlayback {
         guard active, canSeek, let player, seconds.isFinite else { return }
         let time = min(max(0, seconds), duration)
         elapsed = time
+        lastObservedElapsed = time
+        lastProgressTime = Date()
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
     }
 
     func deactivate() {
         active = false
+        captureObservers.removeAll()
         stop()
     }
 
     func stop() {
+        pausedByAudioCapture = false
         releasePlayer()
         index = nil
         queue = []
@@ -143,6 +161,50 @@ final class MusicPlayback {
         statusNote = nil
         consecutiveFailures = 0
         phase = .idle
+    }
+
+    private func observeAudioCaptureCoordination() {
+        captureObservers.append(
+            NotificationCenter.default.publisher(for: .untitledAudioCaptureWillStart)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.suspendForAudioCapture()
+                }
+        )
+        captureObservers.append(
+            NotificationCenter.default.publisher(for: .untitledAudioCaptureDidEnd)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.resumeAfterAudioCapture()
+                }
+        )
+    }
+
+    private func suspendForAudioCapture() {
+        guard active, isTryingToPlay else { return }
+        pausedByAudioCapture = true
+        if phase == .buffering || player == nil {
+            // Tear down any in-flight/stalled AVPlayer AudioQueue immediately before mic capture starts.
+            releasePlayer()
+            phase = .paused
+        } else {
+            cancelStallWatchdog()
+            phase = .paused
+            player?.pause()
+        }
+    }
+
+    private func resumeAfterAudioCapture() {
+        guard active, pausedByAudioCapture else { return }
+        pausedByAudioCapture = false
+        guard phase == .paused, let index else { return }
+        if let player {
+            phase = .buffering
+            armBufferingWatchdog(id: playbackID)
+            player.play()
+        } else {
+            startTrack(at: index, forceRefresh: false)
+        }
     }
 
     private func startTrack(at index: Int, forceRefresh: Bool) {
@@ -173,12 +235,18 @@ final class MusicPlayback {
     }
 
     private func startPlayer(_ url: URL) {
-        let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 15
+        // Avoid full-stream precise-timing scans on remote MP3s, which can trigger excessive
+        // AudioToolbox packet-description reallocations on malformed streams.
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 10
         let player = AVPlayer(playerItem: item)
         self.player = player
         phase = .buffering
+        lastObservedElapsed = -1
+        lastProgressTime = Date()
         observe(player, item: item)
+        armBufferingWatchdog(id: playbackID)
         player.play()
     }
 
@@ -193,7 +261,16 @@ final class MusicPlayback {
                    actualDuration.isFinite, actualDuration > 0 {
                     self.duration = actualDuration
                 }
-                if seconds.isFinite, seconds >= 0 { self.elapsed = seconds }
+                if seconds.isFinite, seconds >= 0 {
+                    self.elapsed = seconds
+                    if abs(seconds - self.lastObservedElapsed) > 0.05 {
+                        self.lastObservedElapsed = seconds
+                        self.lastProgressTime = Date()
+                    } else if self.phase == .playing,
+                              Date().timeIntervalSince(self.lastProgressTime) >= Self.playbackProgressStallLimit {
+                        self.handleFailure("音频解码长时间停滞，已释放播放器。", allowRefreshRetry: true)
+                    }
+                }
             }
         }
 
@@ -201,11 +278,18 @@ final class MusicPlayback {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self, playbackID == id, isTryingToPlay else { return }
-                phase = status == .playing ? .playing : .buffering
-                if status == .playing, let track, !recordedStart {
-                    recordedStart = true
-                    consecutiveFailures = 0
-                    didStart(track)
+                if status == .playing {
+                    cancelStallWatchdog()
+                    lastProgressTime = Date()
+                    phase = .playing
+                    if let track, !recordedStart {
+                        recordedStart = true
+                        consecutiveFailures = 0
+                        didStart(track)
+                    }
+                } else {
+                    phase = .buffering
+                    armBufferingWatchdog(id: id)
                 }
             })
         observers.append(player.publisher(for: \.status)
@@ -232,6 +316,20 @@ final class MusicPlayback {
                 guard let self, playbackID == id else { return }
                 handleFailure(nil, allowRefreshRetry: true)
             })
+    }
+
+    private func armBufferingWatchdog(id: UUID) {
+        cancelStallWatchdog()
+        stallWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.bufferingStallTimeout)
+            guard !Task.isCancelled, let self, self.playbackID == id, self.phase == .buffering else { return }
+            self.handleFailure("音频缓冲超时，已中止当前流。", allowRefreshRetry: true)
+        }
+    }
+
+    private func cancelStallWatchdog() {
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
     }
 
     private func advanceAfterEnd() {
@@ -299,6 +397,7 @@ final class MusicPlayback {
         loadTask = nil
         autoSkipTask?.cancel()
         autoSkipTask = nil
+        cancelStallWatchdog()
         observers.removeAll()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil

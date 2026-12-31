@@ -2,9 +2,14 @@ import Foundation
 
 package enum HostInfo {
     package static let name = "Untitled"
-    package static let version = "0.1.13"
+    package static let version = "0.1.14"
     package static let bundleIdentifier = "com.untitled.app"
     package static let repository = URL(string: "https://github.com/tietiezhi-1216/untitled")!
+}
+
+package extension Notification.Name {
+    static let untitledAudioCaptureWillStart = Notification.Name("com.untitled.app.audioCaptureWillStart")
+    static let untitledAudioCaptureDidEnd = Notification.Name("com.untitled.app.audioCaptureDidEnd")
 }
 
 package enum PluginError: LocalizedError {

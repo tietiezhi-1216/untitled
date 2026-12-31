@@ -95,7 +95,7 @@ extension DictationAudioSource {
 }
 
 /// Only this lock-protected, Sendable mailbox crosses the AudioQueue callback boundary.
-/// AudioQueueDispose(..., true) joins callbacks before its owner releases the mailbox.
+/// The worker retains the mailbox until AudioQueueDispose(..., true) finishes joining callbacks.
 final class DictationAudioMailbox: Sendable {
     private struct State: Sendable {
         var pcm = Data()
@@ -105,6 +105,8 @@ final class DictationAudioMailbox: Sendable {
         var callbacks = 0
         var capturedBytes = 0
         var queueError: OSStatus?
+        var startupError: String?
+        var started = false
         var stopping = false
         var overflow = false
         var limit = DoubaoASRLimits.preconnectAudioBytes
@@ -130,18 +132,24 @@ final class DictationAudioMailbox: Sendable {
             $0.peakRMS = max($0.peakRMS, rms)
             // Preserve the peak between 50 ms drains instead of only the last 20 ms frame.
             $0.level = max($0.level, min(1, rms * 8))
-            guard !$0.overflow, !data.isEmpty else { return nil }
+            guard !$0.overflow, !$0.stopping, !data.isEmpty else { return nil }
             guard data.count <= $0.limit - $0.pcm.count else {
                 $0.overflow = true; $0.pcm.removeAll(); return nil
             }
             $0.pcm.append(data)
             $0.meterPeak = max($0.meterPeak, rms)
-            guard !$0.stopping, $0.callbacks.isMultiple(of: 2) else { return nil }
+            guard $0.callbacks.isMultiple(of: 2) else { return nil }
             let reading = DictationMeterReading(rms: $0.meterPeak)
             $0.meterPeak = 0
             return reading
         }
         if let reading { meter.continuation.yield(reading) }
+    }
+    func markStarted() { state.withLock { $0.started = true } }
+    var isStarted: Bool { state.withLock { $0.started } }
+    var isStopping: Bool { state.withLock { $0.stopping } }
+    func recordStartupError(_ message: String) {
+        state.withLock { if !$0.stopping && $0.startupError == nil { $0.startupError = message } }
     }
     func recordQueueError(_ status: OSStatus) {
         guard status != noErr else { return }
@@ -153,12 +161,14 @@ final class DictationAudioMailbox: Sendable {
     }
     func validate() throws {
         try state.withLock {
+            if let message = $0.startupError { throw PluginError.invalid(message) }
             if let error = $0.queueError { throw PluginError.invalid("麦克风音频队列中断（\(error)），请重新选择输入设备后再试。") }
             guard !$0.overflow else { throw PluginError.invalid("识别连接跟不上录音，已停止以避免丢字。请检查所选识别服务后重试。") }
         }
     }
     func drain() throws -> (pcm: Data, level: Float) {
         try state.withLock {
+            if let message = $0.startupError { throw PluginError.invalid(message) }
             if let error = $0.queueError { throw PluginError.invalid("麦克风音频队列中断（\(error)），请重新选择输入设备后再试。") }
             guard !$0.overflow else { throw PluginError.invalid("识别连接跟不上录音，已停止以避免丢字。请检查所选识别服务后重试。") }
             let result = ($0.pcm, $0.level)
@@ -175,9 +185,128 @@ final class DictationAudioMailbox: Sendable {
     var bufferedBytes: Int { state.withLock { $0.pcm.count } }
 }
 
+/// Owns AudioQueue lifecycle strictly on a dedicated serial audio queue so AudioToolbox
+/// lock contention can never freeze the main actor / UI thread.
+private final class DictationAudioQueueWorker: Sendable {
+    private static let dispatchQueue = DispatchQueue(label: "com.untitled.app.dictation-audio", qos: .userInteractive)
+
+    /// Accessed exclusively on `DictationAudioQueueWorker.dispatchQueue`.
+    private final class QueueStorage: @unchecked Sendable {
+        var queue: AudioQueueRef?
+        var retainedMailbox: Unmanaged<DictationAudioMailbox>?
+    }
+
+    private let activeToken = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+    private let storage = QueueStorage()
+
+    func startAsync(token: UUID, deviceID: String, mailbox: DictationAudioMailbox) {
+        activeToken.withLock { $0 = token }
+        Self.dispatchQueue.async { [weak self] in
+            guard let self, self.isCurrent(token), !mailbox.isStopping else { return }
+            self.openAndStart(token: token, deviceID: deviceID, mailbox: mailbox)
+        }
+    }
+
+    func stopAsync(token: UUID) {
+        activeToken.withLock { current in
+            if current == token { current = nil }
+        }
+        Self.dispatchQueue.async { [weak self] in
+            self?.disposeCurrent()
+        }
+    }
+
+    private func isCurrent(_ token: UUID) -> Bool {
+        activeToken.withLock { $0 == token }
+    }
+
+    private func openAndStart(token: UUID, deviceID: String, mailbox: DictationAudioMailbox) {
+        dispatchPrecondition(condition: .onQueue(Self.dispatchQueue))
+        disposeCurrent()
+        var format = AudioStreamBasicDescription(
+            mSampleRate: 16000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
+            mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        let retained = Unmanaged.passRetained(mailbox)
+        var created: AudioQueueRef?
+        let status = AudioQueueNewInput(&format, DictationMicrophone.inputCallback,
+                                        retained.toOpaque(), nil, nil, 0, &created)
+        guard status == noErr, let created else {
+            retained.release()
+            mailbox.recordStartupError("无法打开麦克风（\(status)），请检查设备与权限。")
+            return
+        }
+        storage.queue = created
+        storage.retainedMailbox = retained
+
+        // Bind the resolved input explicitly; never inherit an unrelated loopback route.
+        var selected = deviceID as CFString
+        let selectedStatus = withUnsafePointer(to: &selected) {
+            AudioQueueSetProperty(created, kAudioQueueProperty_CurrentDevice, $0, UInt32(MemoryLayout<CFString>.size))
+        }
+        guard selectedStatus == noErr else {
+            disposeCurrent()
+            mailbox.recordStartupError("无法选择麦克风（\(selectedStatus)），请重新选择已连接的输入设备。")
+            return
+        }
+        var negotiated = AudioStreamBasicDescription(), size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioQueueGetProperty(created, kAudioQueueProperty_StreamDescription, &negotiated, &size) == noErr,
+              negotiated.mFormatID == kAudioFormatLinearPCM, negotiated.mSampleRate == 16000,
+              negotiated.mChannelsPerFrame == 1, negotiated.mBytesPerFrame == 2, negotiated.mBitsPerChannel == 16,
+              negotiated.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+              negotiated.mFormatFlags & kAudioFormatFlagIsBigEndian == 0 else {
+            disposeCurrent()
+            mailbox.recordStartupError("麦克风没有提供 16 kHz 单声道 PCM16 音频，请换一个输入设备后再试。")
+            return
+        }
+        for _ in 0..<3 {
+            var buffer: AudioQueueBufferRef?
+            let allocated = AudioQueueAllocateBuffer(created, 640, &buffer)
+            guard allocated == noErr, let buffer, AudioQueueEnqueueBuffer(created, buffer, 0, nil) == noErr else {
+                disposeCurrent()
+                mailbox.recordStartupError("无法分配麦克风音频缓冲区。")
+                return
+            }
+        }
+        guard isCurrent(token), !mailbox.isStopping else {
+            disposeCurrent()
+            return
+        }
+        let started = AudioQueueStart(created, nil)
+        guard started == noErr else {
+            disposeCurrent()
+            mailbox.recordStartupError("麦克风启动失败（\(started)），请检查系统输入设备。")
+            return
+        }
+        if !isCurrent(token) || mailbox.isStopping {
+            disposeCurrent()
+            return
+        }
+        mailbox.markStarted()
+    }
+
+    private func disposeCurrent() {
+        dispatchPrecondition(condition: .onQueue(Self.dispatchQueue))
+        let queue = storage.queue
+        let retained = storage.retainedMailbox
+        storage.queue = nil
+        storage.retainedMailbox = nil
+        if let queue {
+            AudioQueueStop(queue, true)
+            AudioQueueDispose(queue, true)
+        }
+        retained?.release()
+    }
+}
+
 @MainActor final class DictationMicrophone: DictationAudioSource {
+    private static let startupTimeout: Duration = .seconds(3)
+
     private var mailbox = DictationAudioMailbox()
-    private var queue: AudioQueueRef?
+    private let worker = DictationAudioQueueWorker()
+    private var activeToken: UUID?
+    private var startupWatchdog: Task<Void, Never>?
     private var preferredUID: String?
     private var inputName = ""
     private var sampleRate: Double = 16000
@@ -189,6 +318,7 @@ final class DictationAudioMailbox: Sendable {
     nonisolated static let inputCallback: AudioQueueInputCallback = { @Sendable context, queue, buffer, _, _, _ in
         guard let context else { return }
         let mailbox = Unmanaged<DictationAudioMailbox>.fromOpaque(context).takeUnretainedValue()
+        guard !mailbox.isStopping else { return }
         let size = Int(buffer.pointee.mAudioDataByteSize)
         guard size <= Int(buffer.pointee.mAudioDataBytesCapacity), size % 2 == 0 else { mailbox.recordQueueError(-1); return }
         mailbox.append(Data(bytes: buffer.pointee.mAudioData, count: size))
@@ -196,59 +326,42 @@ final class DictationAudioMailbox: Sendable {
     }
 
     func configureInputDevice(_ uid: String?) throws {
-        guard queue == nil else { throw PluginError.invalid("请先停止录音，再选择麦克风。") }
+        guard activeToken == nil else { throw PluginError.invalid("请先停止录音，再选择麦克风。") }
         preferredUID = uid
     }
+
     func start() throws {
-        guard queue == nil else { return }
-        mailbox = DictationAudioMailbox()
+        guard activeToken == nil else { return }
+        let freshMailbox = DictationAudioMailbox()
+        mailbox = freshMailbox
         let available = DictationInputDevices.snapshot()
         let device = try DictationInputDevices.resolve(preferredUID: preferredUID, defaultUID: available.defaultUID, devices: available.devices)
         inputName = device.name
-        var format = AudioStreamBasicDescription(
-            mSampleRate: 16000, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
-            mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
-        var created: AudioQueueRef?
-        let status = AudioQueueNewInput(&format, Self.inputCallback,
-                                        Unmanaged.passUnretained(mailbox).toOpaque(), nil, nil, 0, &created)
-        guard status == noErr, let created else { throw PluginError.invalid("无法打开麦克风（\(status)），请检查设备与权限。") }
-        queue = created
-        do {
-            // Bind the resolved input explicitly; never inherit an unrelated loopback route.
-            var selected = device.id as CFString
-            let selectedStatus = withUnsafePointer(to: &selected) {
-                AudioQueueSetProperty(created, kAudioQueueProperty_CurrentDevice, $0, UInt32(MemoryLayout<CFString>.size))
+        sampleRate = 16000
+        let token = UUID()
+        activeToken = token
+        worker.startAsync(token: token, deviceID: device.id, mailbox: freshMailbox)
+        startupWatchdog?.cancel()
+        startupWatchdog = Task { [weak self] in
+            try? await Task.sleep(for: Self.startupTimeout)
+            guard !Task.isCancelled, let self, self.activeToken == token else { return }
+            if !freshMailbox.isStarted && !freshMailbox.isStopping {
+                freshMailbox.recordStartupError("麦克风启动超时，可能存在系统音频队列拥堵，请重试。")
+                self.worker.stopAsync(token: token)
             }
-            guard selectedStatus == noErr else { throw PluginError.invalid("无法选择麦克风（\(selectedStatus)），请重新选择已连接的输入设备。") }
-            var negotiated = AudioStreamBasicDescription(), size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            guard AudioQueueGetProperty(created, kAudioQueueProperty_StreamDescription, &negotiated, &size) == noErr,
-                  negotiated.mFormatID == kAudioFormatLinearPCM, negotiated.mSampleRate == 16000,
-                  negotiated.mChannelsPerFrame == 1, negotiated.mBytesPerFrame == 2, negotiated.mBitsPerChannel == 16,
-                  negotiated.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
-                  negotiated.mFormatFlags & kAudioFormatFlagIsBigEndian == 0 else {
-                throw PluginError.invalid("麦克风没有提供 16 kHz 单声道 PCM16 音频，请换一个输入设备后再试。")
-            }
-            sampleRate = negotiated.mSampleRate
-            for _ in 0..<3 {
-                var buffer: AudioQueueBufferRef?
-                let allocated = AudioQueueAllocateBuffer(created, 640, &buffer)
-                guard allocated == noErr, let buffer, AudioQueueEnqueueBuffer(created, buffer, 0, nil) == noErr else {
-                    throw PluginError.invalid("无法分配麦克风音频缓冲区。")
-                }
-            }
-            let started = AudioQueueStart(created, nil)
-            guard started == noErr else { throw PluginError.invalid("麦克风启动失败（\(started)），请检查系统输入设备。") }
-        } catch { stop(); throw error }
+        }
     }
+
     func read() throws -> (pcm: Data, level: Float) { try mailbox.drain() }
     func setStreaming() { mailbox.setStreaming() }
     func validateBuffer() throws { try mailbox.validate() }
+
     func stop() {
-        guard let queue else { return }
-        self.queue = nil; mailbox.beginStopping()
-        AudioQueueStop(queue, true)
-        AudioQueueDispose(queue, true)
+        startupWatchdog?.cancel()
+        startupWatchdog = nil
+        guard let token = activeToken else { return }
+        activeToken = nil
+        mailbox.beginStopping()
+        worker.stopAsync(token: token)
     }
 }

@@ -134,6 +134,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
     private var textWriter: Task<Void, Never>?
     private var generation: UUID?
     private var gesture: DictationGesture?
+    private var postedAudioCapture = false
     private var finalTextToWrite: String?
     private var finalDeliveryWaiter: CheckedContinuation<Void, Never>?
     private var finishTimer: Task<Void, Never>?
@@ -241,6 +242,8 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         do { try requirePermissions([.microphone]) }
         catch { notice = error.localizedDescription; throw error }
         let id = UUID(), session = makeSession(preferences.provider), microphone = makeMicrophone()
+        // Notify peer audio playback to yield before opening the microphone AudioQueue.
+        notifyAudioCaptureStarted()
         // Capture immediately on the user's gesture, including a short utterance released
         // before networking is ready. Startup has its own strictly bounded PCM allowance.
         do {
@@ -249,6 +252,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         } catch {
             audioDiagnostics = microphone.diagnostics
             microphone.stop(); session.cancel()
+            notifyAudioCaptureEnded()
             notice = error.localizedDescription
             throw error
         }
@@ -477,6 +481,7 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         guard phase == .connecting || phase == .listening else { return }
         phase = .finishing; stopMeter()
         microphone?.stop(); monitor?.cancel(); monitor = nil
+        notifyAudioCaptureEnded()
         if allowCompatibilityPaste, preferences.compatibilityPaste, hasInsertionAccess() {
             pasteTarget = makePasteTarget()
         }
@@ -635,12 +640,25 @@ enum DictationPhase: String { case idle, connecting, listening, finishing
         meterReader?.cancel(); meterReader = nil
         if waveReadings.value != .quiet { waveReadings.send(.quiet) }
     }
+    private func notifyAudioCaptureStarted() {
+        guard !postedAudioCapture else { return }
+        postedAudioCapture = true
+        NotificationCenter.default.post(name: .untitledAudioCaptureWillStart, object: nil)
+    }
+
+    private func notifyAudioCaptureEnded() {
+        guard postedAudioCapture else { return }
+        postedAudioCapture = false
+        NotificationCenter.default.post(name: .untitledAudioCaptureDidEnd, object: nil)
+    }
+
     private func releaseResources() {
         generation = nil; gesture = nil; pasteTarget = nil; disarmEscape(); stopMeter()
         finishTimer?.cancel(); finishTimer = nil; recognitionDeadline = nil
         recognitionTotalDeadline = nil; resolveDelivery()
         if let microphone { microphone.stop(); refreshAudioDiagnostics(microphone) }
         microphone = nil
+        notifyAudioCaptureEnded()
         session?.cancel(); session = nil
         task?.cancel(); task = nil; monitor?.cancel(); monitor = nil
         target?.cancel(); target = nil; finalTextToWrite = nil; captionSlice = DictationCaptionSlice("")
