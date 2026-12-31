@@ -15,17 +15,41 @@ struct MusicSourceEntry: Codable, Equatable, Identifiable, Sendable {
     let name: String
     let kind: Kind
     var platforms: [String: [String]] = [:]
+    var version: String? = nil
+    var author: String? = nil
+    var summary: String? = nil
 }
 
 @MainActor @Observable
 final class MusicLibrary {
-    static let sourceLimit = 16
+    static let sourceLimit = 32
     private static let stateLimit = 4 * 1024 * 1024
 
     private struct State: Codable {
         var sources: [MusicSourceEntry] = []
+        var selectedScriptID: UUID? = nil
+        var preferredQuality: String = MusicQuality.q320k.rawValue
         var history: [MusicTrack] = []
         var favorites: [MusicTrack] = []
+
+        init(sources: [MusicSourceEntry] = [], selectedScriptID: UUID? = nil,
+             preferredQuality: String = MusicQuality.q320k.rawValue,
+             history: [MusicTrack] = [], favorites: [MusicTrack] = []) {
+            self.sources = sources
+            self.selectedScriptID = selectedScriptID
+            self.preferredQuality = preferredQuality
+            self.history = history
+            self.favorites = favorites
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            sources = try container.decodeIfPresent([MusicSourceEntry].self, forKey: .sources) ?? []
+            selectedScriptID = try container.decodeIfPresent(UUID.self, forKey: .selectedScriptID)
+            preferredQuality = try container.decodeIfPresent(String.self, forKey: .preferredQuality) ?? MusicQuality.q320k.rawValue
+            history = try container.decodeIfPresent([MusicTrack].self, forKey: .history) ?? []
+            favorites = try container.decodeIfPresent([MusicTrack].self, forKey: .favorites) ?? []
+        }
     }
 
     private struct LegacyPlaylist: Decodable { let tracks: [MusicTrack] }
@@ -35,9 +59,21 @@ final class MusicLibrary {
     private(set) var loadFailed = false
 
     var sources: [MusicSourceEntry] { state.sources }
+    var scriptSources: [MusicSourceEntry] { state.sources.filter { $0.kind == .script } }
+    var catalogSources: [MusicSourceEntry] { state.sources.filter { $0.kind == .catalog } }
     var history: [MusicTrack] { state.history }
     var favorites: [MusicTrack] { state.favorites }
     var favoriteIDs: Set<String> { Set(favorites.map(\.id)) }
+    var preferredQuality: MusicQuality { MusicQuality(rawValue: state.preferredQuality) ?? .q320k }
+
+    /// Single active LX source script, matching LX Music Desktop's radio-selected source model.
+    var selectedScript: MusicSourceEntry? {
+        if let id = state.selectedScriptID,
+           let match = state.sources.first(where: { $0.id == id && $0.kind == .script }) {
+            return match
+        }
+        return state.sources.first(where: { $0.kind == .script })
+    }
 
     init(directory: URL) {
         self.directory = directory
@@ -71,15 +107,51 @@ final class MusicLibrary {
         try data.write(to: file, options: .atomic)
         do {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            try update { $0.sources.append(source) }
+            try update {
+                $0.sources.append(source)
+                if source.kind == .script && $0.selectedScriptID == nil {
+                    $0.selectedScriptID = source.id
+                }
+            }
         } catch {
             try? FileManager.default.removeItem(at: file)
             throw error
         }
     }
 
+    func selectScript(_ id: UUID) throws {
+        guard scriptSources.contains(where: { $0.id == id }) else { return }
+        try update { $0.selectedScriptID = id }
+    }
+
+    func setPreferredQuality(_ quality: MusicQuality) throws {
+        try update { $0.preferredQuality = quality.rawValue }
+    }
+
+    func updateScriptInfo(id: UUID, platforms: [String: [String]], meta: LXSourceMetadata) {
+        guard let existing = state.sources.first(where: { $0.id == id && $0.kind == .script }) else { return }
+        let version = MusicCatalog.trimmed(meta.version) ?? existing.version
+        let author = MusicCatalog.trimmed(meta.author) ?? existing.author
+        let summary = MusicCatalog.trimmed(meta.description) ?? existing.summary
+        guard existing.platforms != platforms || existing.version != version || existing.author != author || existing.summary != summary else {
+            return
+        }
+        try? update { state in
+            guard let index = state.sources.firstIndex(where: { $0.id == id }) else { return }
+            state.sources[index].platforms = platforms
+            state.sources[index].version = version
+            state.sources[index].author = author
+            state.sources[index].summary = summary
+        }
+    }
+
     func delete(_ source: MusicSourceEntry) throws {
-        try update { $0.sources.removeAll { $0.id == source.id } }
+        try update {
+            $0.sources.removeAll { $0.id == source.id }
+            if $0.selectedScriptID == source.id {
+                $0.selectedScriptID = $0.sources.first(where: { $0.kind == .script })?.id
+            }
+        }
         do {
             try FileManager.default.removeItem(at: file(for: source))
         } catch CocoaError.fileNoSuchFile {

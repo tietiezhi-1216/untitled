@@ -13,10 +13,6 @@ private enum LXMusicSourceHelper {
               SecTaskCopyValueForEntitlement(task, "com.apple.security.app-sandbox" as CFString, nil) as? Bool == true else {
             exit(1)
         }
-        // Keep limits active even if the host exits unexpectedly.
-        alarm(60)
-        var cpuLimit = rlimit(rlim_cur: 30, rlim_max: 30)
-        guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { exit(1) }
         let monitor = memoryMonitor()
         defer { monitor.cancel() }
 
@@ -26,6 +22,14 @@ private enum LXMusicSourceHelper {
               let payload = try? JSONDecoder().decode(Payload.self, from: data),
               payload.script.utf8.count <= 2 * 1024 * 1024,
               let context = JSContext() else { return }
+
+        let persistent = payload.operation == "session"
+        if !persistent {
+            // Keep limits active even if the host exits unexpectedly for one-shot runs.
+            alarm(60)
+            var cpuLimit = rlimit(rlim_cur: 30, rlim_max: 30)
+            guard setrlimit(RLIMIT_CPU, &cpuLimit) == 0 else { exit(1) }
+        }
 
         let post: @convention(block) (String) -> Void = { line in
             guard line.utf8.count <= 512 * 1024 else { exit(1) }
@@ -53,7 +57,7 @@ private enum LXMusicSourceHelper {
             if evaluationFailed || shim.invokeMethod("done", withArguments: [])?.toBool() != false { break }
             do {
                 if let packet = try input.line(wait: wait) {
-                    _ = shim.invokeMethod("response", withArguments: [packet])
+                    _ = shim.invokeMethod("dispatch", withArguments: [packet])
                 }
             } catch { return }
         }
@@ -88,7 +92,7 @@ private enum LXMusicSourceHelper {
 
     private static func memoryMonitor() -> any DispatchSourceTimer {
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        timer.schedule(deadline: .now(), repeating: .milliseconds(50))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(250))
         timer.setEventHandler {
             var information = task_vm_info_data_t()
             var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)

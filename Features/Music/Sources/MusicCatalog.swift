@@ -2,6 +2,93 @@ import Foundation
 import UntitledCore
 import zlib
 
+enum MusicPlatform: String, CaseIterable, Codable, Identifiable, Sendable {
+    case wy, kw, kg, tx, mg
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .wy: "网易"
+        case .kw: "酷我"
+        case .kg: "酷狗"
+        case .tx: "QQ"
+        case .mg: "咪咕"
+        }
+    }
+
+    static func displayName(for code: String?) -> String? {
+        guard let code, let platform = Self(rawValue: code) else { return nil }
+        return platform.label
+    }
+}
+
+enum MusicSearchScope: String, CaseIterable, Identifiable, Sendable {
+    case all, wy, kw, kg, tx, mg
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: "聚合"
+        case .wy: "网易"
+        case .kw: "酷我"
+        case .kg: "酷狗"
+        case .tx: "QQ"
+        case .mg: "咪咕"
+        }
+    }
+
+    var platforms: [MusicPlatform] {
+        switch self {
+        case .all: MusicPlatform.allCases
+        case .wy: [.wy]
+        case .kw: [.kw]
+        case .kg: [.kg]
+        case .tx: [.tx]
+        case .mg: [.mg]
+        }
+    }
+}
+
+enum MusicQuality: String, CaseIterable, Codable, Identifiable, Sendable {
+    case q128k = "128k"
+    case q320k = "320k"
+    case flac = "flac"
+    case flac24bit = "flac24bit"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .q128k: "标准 128k"
+        case .q320k: "高品 320k"
+        case .flac: "无损 FLAC"
+        case .flac24bit: "母带 Hi-Res"
+        }
+    }
+
+    /// Preferred quality followed by lower-bitrate fallbacks, matching LX Music's automatic downgrade.
+    var fallbackOrder: [String] {
+        switch self {
+        case .flac24bit: ["flac24bit", "flac", "320k", "128k"]
+        case .flac: ["flac", "320k", "128k"]
+        case .q320k: ["320k", "128k"]
+        case .q128k: ["128k"]
+        }
+    }
+
+    static func candidates(preferred raw: String, supported: [String]) -> [String] {
+        let preferred = Self(rawValue: raw) ?? .q320k
+        let set = Set(supported)
+        var ordered = preferred.fallbackOrder.filter { set.contains($0) }
+        for item in ["128k", "320k", "flac", "flac24bit"] where set.contains(item) && !ordered.contains(item) {
+            ordered.append(item)
+        }
+        return ordered
+    }
+}
+
 struct MusicTrack: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let title: String
@@ -17,6 +104,7 @@ struct MusicPlaylist: Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let tracks: [MusicTrack]
+    var trackCount: Int? = nil
 }
 
 struct MusicCatalog: Sendable {
@@ -104,6 +192,11 @@ struct MusicCatalog: Sendable {
     static func isHTTPS(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "https" && url.host != nil && url.user == nil && url.password == nil
             && url.absoluteString.utf8.count <= 4_096
+    }
+
+    static func formatInterval(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
     }
 
     private static func intervalSeconds(_ interval: String?) -> Int {
