@@ -105,7 +105,7 @@ private struct MusicWorkspace: View {
                         if MusicCatalog.trimmed(query) == nil { model.cancelSearch() }
                     }
                 Button("搜索", systemImage: "magnifyingglass", action: model.search)
-                    .disabled(!model.hasCatalog || MusicCatalog.trimmed(model.query) == nil)
+                    .disabled(MusicCatalog.trimmed(model.query) == nil)
                 Picker("搜索类型", selection: $searchKind) {
                     ForEach(SearchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -120,18 +120,10 @@ private struct MusicWorkspace: View {
 
     @ViewBuilder private var searchResults: some View {
         switch model.searchState {
-        case .idle where !model.hasCatalog:
-            ContentUnavailableView {
-                Label("先添加曲库", systemImage: "music.note.list")
-            } description: {
-                Text("从洛雪歌单备份或曲库 JSON 搜索歌曲和歌单。")
-            } actions: {
-                Button("添加曲库") { page = .sources; importKind = .catalog }
-            }
         case .idle:
             ContentUnavailableView("搜索音乐", systemImage: "magnifyingglass", description: Text("输入关键词，按回车搜索。"))
         case .searching:
-            ProgressView("正在搜索曲库…")
+            ProgressView("正在搜索…")
         case .results(let matches):
             if searchKind == .songs, !matches.songs.isEmpty {
                 trackList(matches.songs)

@@ -8,7 +8,7 @@ struct MusicSourceEntry: Codable, Equatable, Identifiable, Sendable {
 
         var id: Self { self }
         var title: String { self == .script ? "洛雪音源" : "曲库" }
-        var byteLimit: Int { self == .script ? 512 * 1024 : MusicCatalog.maxBytes }
+        var byteLimit: Int { self == .script ? 2 * 1024 * 1024 : MusicCatalog.maxBytes }
     }
 
     let id: UUID
