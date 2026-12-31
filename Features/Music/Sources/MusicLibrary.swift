@@ -19,7 +19,7 @@ struct MusicSourceEntry: Codable, Equatable, Identifiable, Sendable {
 
 @MainActor @Observable
 final class MusicLibrary {
-    static let sourceLimit = 16
+    static let sourceLimit = 32
     private static let stateLimit = 4 * 1024 * 1024
 
     private struct State: Codable {

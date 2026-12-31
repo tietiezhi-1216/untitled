@@ -32,7 +32,7 @@
 
 ## 数据和资源
 
-偏好保存在 `~/Library/Application Support/Untitled/Preferences/Music/`。旧版歌单中已有的歌曲首次读取时并入收藏，按歌曲标识去重。历史最多 100 首，收藏最多 200 首。每次搜索最多展示 100 首歌和 50 个歌单。最多添加 16 个音源或曲库，单个脚本最多 512 KiB，曲库 JSON 原文和解压上限为 2 MiB。
+偏好保存在 `~/Library/Application Support/Untitled/Preferences/Music/`。旧版歌单中已有的歌曲首次读取时并入收藏，按歌曲标识去重。历史最多 100 首，收藏最多 200 首。每次搜索最多展示 100 首歌和 50 个歌单。最多添加 32 个音源或曲库，单个脚本最多 2 MiB，曲库 JSON 原文和解压上限为 2 MiB。
 
 用户主动添加脚本时，独立的 App Sandbox 子进程使用 JavaScriptCore 读取音源声明。播放解析时，宿主为脚本转发有限的公网 HTTPS 请求。静态 HTTP、HTTPS 和 SOCKS 代理由系统 URLSession 路由，PAC 暂待支持。脚本使用独立的请求上下文。移除音源、停用音乐或退出 Untitled 会取消相应任务并释放播放器。切换 Untitled 页面时可持续播放。
 
