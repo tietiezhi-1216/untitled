@@ -31,54 +31,93 @@ enum MusicOnlineSearch {
         return Array(MusicCatalog.uniqueTracks(merged).prefix(100))
     }
 
-    static func searchPlatform(_ query: String, platform: MusicPlatform, limit: Int = 20) async -> [MusicTrack] {
+    static func searchPlatform(_ query: String, platform: MusicPlatform, limit: Int = 20, timeout: TimeInterval = 8) async -> [MusicTrack] {
         guard !Task.isCancelled else { return [] }
         switch platform {
-        case .wy: return await searchNetease(query, limit: limit)
-        case .kw: return await searchKuwo(query, limit: limit)
-        case .kg: return await searchKugou(query, limit: limit)
-        case .tx: return await searchQQ(query, limit: limit)
-        case .mg: return await searchMigu(query, limit: limit)
+        case .wy: return await searchNetease(query, limit: limit, timeout: timeout)
+        case .kw: return await searchKuwo(query, limit: limit, timeout: timeout)
+        case .kg: return await searchKugou(query, limit: limit, timeout: timeout)
+        case .tx: return await searchQQ(query, limit: limit, timeout: timeout)
+        case .mg: return await searchMigu(query, limit: limit, timeout: timeout)
         }
     }
 
-    /// Cross-platform fallback search (`findMusic` in LX Music): locate the closest matching song on other
-    /// platforms supported by the currently active LX source script.
-    static func findAlternatives(for track: MusicTrack, in platforms: [MusicPlatform]) async -> [MusicTrack] {
-        let targets = platforms.filter { $0.rawValue != track.platform }
-        guard !targets.isEmpty else { return [] }
+    /// Per-platform cross-platform fallback lookup (`findMusic` in LX Music): returns the closest matching
+    /// track on a single platform without waiting on sibling search endpoints.
+    static func bestAlternative(for track: MusicTrack, on platform: MusicPlatform, timeout: TimeInterval = 3.5) async -> MusicTrack? {
+        guard platform.rawValue != track.platform else { return nil }
         let searchTerms = cleanTitle(track.title) + (track.artist.isEmpty ? "" : " " + primaryArtist(track.artist))
-        let candidates = await withTaskGroup(of: [MusicTrack].self, returning: [MusicTrack].self) { group in
-            for platform in targets {
-                group.addTask {
-                    await searchPlatform(searchTerms, platform: platform, limit: 8)
-                }
+        let candidates = await searchPlatform(searchTerms, platform: platform, limit: 8, timeout: timeout)
+        guard !Task.isCancelled else { return nil }
+        return candidates
+            .compactMap { candidate -> (MusicTrack, Int)? in
+                let score = matchScore(reference: track, candidate: candidate)
+                return score >= 45 ? (candidate, score) : nil
             }
-            var collected: [MusicTrack] = []
-            for await batch in group { collected.append(contentsOf: batch) }
-            return collected
+            .max { lhs, rhs in
+                if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
+                return abs(lhs.0.duration - track.duration) > abs(rhs.0.duration - track.duration)
+            }?
+            .0
+    }
+
+    static func fetchToplists() async -> [MusicPlaylist] {
+        guard let url = URL(string: "https://music.163.com/api/toplist"),
+              let root = await fetchJSON(url, headers: ["Referer": "https://music.163.com/"], timeout: 8),
+              let list = root["list"] as? [[String: Any]] else { return [] }
+        return Array(list.prefix(4)).compactMap { item in
+            guard let id = (item["id"] as? NSNumber)?.intValue,
+                  let name = MusicCatalog.trimmed(item["name"] as? String) else { return nil }
+            let trackCount = (item["trackCount"] as? NSNumber)?.intValue
+            let playCount = (item["playCount"] as? NSNumber)?.intValue
+            let subtitle = MusicCatalog.trimmed(item["updateFrequency"] as? String)
+            return MusicPlaylist(id: "online:\(id)", name: name, tracks: [],
+                                 trackCount: trackCount, playCount: playCount, subtitle: subtitle)
         }
-        let scored: [(MusicTrack, Int)] = candidates.compactMap { candidate in
-            let score = matchScore(reference: track, candidate: candidate)
-            return score >= 45 ? (candidate, score) : nil
+    }
+
+    static func fetchRecommendedPlaylists(category: MusicPlaylistCategory) async -> [MusicPlaylist] {
+        let items: [[String: Any]]
+        if category == .recommended {
+            guard var components = URLComponents(string: "https://music.163.com/api/personalized/playlist") else { return [] }
+            components.queryItems = [URLQueryItem(name: "limit", value: "18")]
+            guard let url = components.url,
+                  let root = await fetchJSON(url, headers: ["Referer": "https://music.163.com/"], timeout: 8),
+                  let result = root["result"] as? [[String: Any]] else { return [] }
+            items = result
+        } else {
+            guard var components = URLComponents(string: "https://music.163.com/api/playlist/list") else { return [] }
+            components.queryItems = [
+                URLQueryItem(name: "cat", value: category.rawValue),
+                URLQueryItem(name: "order", value: "hot"),
+                URLQueryItem(name: "limit", value: "24"),
+                URLQueryItem(name: "offset", value: "0"),
+            ]
+            guard let url = components.url,
+                  let root = await fetchJSON(url, headers: ["Referer": "https://music.163.com/"], timeout: 8),
+                  let playlists = root["playlists"] as? [[String: Any]] else { return [] }
+            items = playlists
         }
-        // Keep the best match per platform first, then runner-ups, capped to avoid slow cascading probes.
-        let sorted = scored.sorted { lhs, rhs in
-            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-            return abs(lhs.0.duration - track.duration) < abs(rhs.0.duration - track.duration)
-        }
-        var picked: [MusicTrack] = []
-        var usedPlatforms: Set<String> = []
-        for (item, _) in sorted {
-            guard let p = item.platform else { continue }
-            if usedPlatforms.insert(p).inserted {
-                picked.append(item)
+        var seen: Set<String> = []
+        return items.compactMap { item in
+            guard let id = (item["id"] as? NSNumber)?.intValue,
+                  let name = MusicCatalog.trimmed(item["name"] as? String) else { return nil }
+            let playlistID = "online:\(id)"
+            guard seen.insert(playlistID).inserted else { return nil }
+            let trackCount = (item["trackCount"] as? NSNumber)?.intValue
+            let playCount = (item["playCount"] as? NSNumber)?.intValue
+            let tags = (item["tags"] as? [String] ?? []).compactMap(MusicCatalog.trimmed).prefix(2)
+            let subtitle: String?
+            if !tags.isEmpty {
+                subtitle = tags.joined(separator: " · ")
+            } else if let copywriter = MusicCatalog.trimmed(item["copywriter"] as? String) {
+                subtitle = copywriter
+            } else {
+                subtitle = nil
             }
+            return MusicPlaylist(id: playlistID, name: name, tracks: [],
+                                 trackCount: trackCount, playCount: playCount, subtitle: subtitle)
         }
-        for (item, _) in sorted where picked.count < 6 && !picked.contains(where: { $0.id == item.id }) {
-            picked.append(item)
-        }
-        return picked
     }
 
     static func searchPlaylists(_ query: String) async -> [MusicPlaylist] {
@@ -86,8 +125,14 @@ enum MusicOnlineSearch {
             return []
         }
         return playlists.compactMap { item in
-            guard let id = item["id"] as? Int, let name = item["name"] as? String, !name.isEmpty else { return nil }
-            return MusicPlaylist(id: "online:\(id)", name: name, tracks: [], trackCount: item["trackCount"] as? Int)
+            guard let id = (item["id"] as? NSNumber)?.intValue,
+                  let name = MusicCatalog.trimmed(item["name"] as? String) else { return nil }
+            let trackCount = (item["trackCount"] as? NSNumber)?.intValue
+            let playCount = (item["playCount"] as? NSNumber)?.intValue
+            let creator = (item["creator"] as? [String: Any])?["nickname"] as? String
+            return MusicPlaylist(id: "online:\(id)", name: name, tracks: [],
+                                 trackCount: trackCount, playCount: playCount,
+                                 subtitle: MusicCatalog.trimmed(creator))
         }
     }
 
@@ -122,13 +167,15 @@ enum MusicOnlineSearch {
                   let bi = Int(b.id.replacingOccurrences(of: "wy:", with: "")) else { return false }
             return (position[ai] ?? Int.max) < (position[bi] ?? Int.max)
         }
-        let count = playlist["trackCount"] as? Int ?? item.trackCount ?? tracks.count
-        return MusicPlaylist(id: item.id, name: item.name, tracks: tracks, trackCount: count)
+        let count = (playlist["trackCount"] as? NSNumber)?.intValue ?? item.trackCount ?? tracks.count
+        let playCount = (playlist["playCount"] as? NSNumber)?.intValue ?? item.playCount
+        return MusicPlaylist(id: item.id, name: item.name, tracks: tracks,
+                             trackCount: count, playCount: playCount, subtitle: item.subtitle)
     }
 
     // MARK: - Platform search implementations
 
-    private static func neteaseCloudsearch(_ text: String, type: String, limit: Int) async -> [String: Any] {
+    private static func neteaseCloudsearch(_ text: String, type: String, limit: Int, timeout: TimeInterval = 8) async -> [String: Any] {
         guard var components = URLComponents(string: "https://music.163.com/api/cloudsearch/pc") else { return [:] }
         components.queryItems = [
             URLQueryItem(name: "s", value: text),
@@ -137,13 +184,13 @@ enum MusicOnlineSearch {
             URLQueryItem(name: "offset", value: "0"),
         ]
         guard let url = components.url,
-              let root = await fetchJSON(url, headers: ["Referer": "https://music.163.com/"]),
+              let root = await fetchJSON(url, headers: ["Referer": "https://music.163.com/"], timeout: timeout),
               let result = root["result"] as? [String: Any] else { return [:] }
         return result
     }
 
-    private static func searchNetease(_ query: String, limit: Int) async -> [MusicTrack] {
-        guard let songs = await neteaseCloudsearch(query, type: "1", limit: limit)["songs"] as? [[String: Any]] else {
+    private static func searchNetease(_ query: String, limit: Int, timeout: TimeInterval) async -> [MusicTrack] {
+        guard let songs = await neteaseCloudsearch(query, type: "1", limit: limit, timeout: timeout)["songs"] as? [[String: Any]] else {
             return []
         }
         return songs.compactMap(makeNeteaseTrack)
@@ -188,7 +235,7 @@ enum MusicOnlineSearch {
                           platform: "wy", musicInfo: encoded)
     }
 
-    private static func searchKuwo(_ query: String, limit: Int) async -> [MusicTrack] {
+    private static func searchKuwo(_ query: String, limit: Int, timeout: TimeInterval) async -> [MusicTrack] {
         guard var components = URLComponents(string: "https://search.kuwo.cn/r.s") else { return [] }
         components.queryItems = [
             URLQueryItem(name: "client", value: "kt"),
@@ -210,7 +257,7 @@ enum MusicOnlineSearch {
             URLQueryItem(name: "issubtitle", value: "1"),
         ]
         guard let url = components.url,
-              let root = await fetchJSON(url),
+              let root = await fetchJSON(url, timeout: timeout),
               let list = root["abslist"] as? [[String: Any]] else { return [] }
         return list.compactMap { item in
             guard let rawID = item["MUSICRID"] as? String else { return nil }
@@ -254,7 +301,7 @@ enum MusicOnlineSearch {
         }
     }
 
-    private static func searchKugou(_ query: String, limit: Int) async -> [MusicTrack] {
+    private static func searchKugou(_ query: String, limit: Int, timeout: TimeInterval) async -> [MusicTrack] {
         guard var components = URLComponents(string: "https://songsearch.kugou.com/song_search_v2") else { return [] }
         components.queryItems = [
             URLQueryItem(name: "keyword", value: query),
@@ -268,7 +315,7 @@ enum MusicOnlineSearch {
             URLQueryItem(name: "privilege_filter", value: "0"),
         ]
         guard let url = components.url,
-              let root = await fetchJSON(url),
+              let root = await fetchJSON(url, timeout: timeout),
               let data = root["data"] as? [String: Any],
               let list = data["lists"] as? [[String: Any]] else { return [] }
         return list.compactMap { item in
@@ -330,7 +377,7 @@ enum MusicOnlineSearch {
         }
     }
 
-    private static func searchQQ(_ query: String, limit: Int) async -> [MusicTrack] {
+    private static func searchQQ(_ query: String, limit: Int, timeout: TimeInterval) async -> [MusicTrack] {
         guard let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else { return [] }
         let body: [String: Any] = [
             "comm": [
@@ -358,7 +405,7 @@ enum MusicOnlineSearch {
         guard let payload = try? JSONSerialization.data(withJSONObject: body),
               let root = await fetchJSON(url, method: "POST",
                                          headers: ["Referer": "https://y.qq.com/", "Content-Type": "application/json"],
-                                         body: payload),
+                                         body: payload, timeout: timeout),
               let req = root["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let bodyObj = data["body"] as? [String: Any],
@@ -431,7 +478,7 @@ enum MusicOnlineSearch {
         }
     }
 
-    private static func searchMigu(_ query: String, limit: Int) async -> [MusicTrack] {
+    private static func searchMigu(_ query: String, limit: Int, timeout: TimeInterval) async -> [MusicTrack] {
         guard var components = URLComponents(string: "https://pd.musicapp.migu.cn/MIGUM3.0/v1.0/content/search_all.do") else {
             return []
         }
@@ -442,7 +489,7 @@ enum MusicOnlineSearch {
             URLQueryItem(name: "searchSwitch", value: #"{"song":1}"#),
         ]
         guard let url = components.url,
-              let root = await fetchJSON(url, headers: ["Referer": "https://music.migu.cn/", "channel": "0146921"]),
+              let root = await fetchJSON(url, headers: ["Referer": "https://music.migu.cn/", "channel": "0146921"], timeout: timeout),
               let data = root["songResultData"] as? [String: Any],
               let list = data["result"] as? [[String: Any]] else { return [] }
         return list.compactMap { item in
