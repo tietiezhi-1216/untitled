@@ -23,6 +23,7 @@ struct MusicSourceEntry: Codable, Equatable, Identifiable, Sendable {
 @MainActor @Observable
 final class MusicLibrary {
     static let sourceLimit = 32
+    static let playlistHistoryLimit = 30
     private static let stateLimit = 4 * 1024 * 1024
 
     private struct State: Codable {
@@ -30,15 +31,18 @@ final class MusicLibrary {
         var selectedScriptID: UUID? = nil
         var preferredQuality: String = MusicQuality.q320k.rawValue
         var history: [MusicTrack] = []
+        var playlistHistory: [MusicPlaylistHistoryEntry] = []
         var favorites: [MusicTrack] = []
 
         init(sources: [MusicSourceEntry] = [], selectedScriptID: UUID? = nil,
              preferredQuality: String = MusicQuality.q320k.rawValue,
-             history: [MusicTrack] = [], favorites: [MusicTrack] = []) {
+             history: [MusicTrack] = [], playlistHistory: [MusicPlaylistHistoryEntry] = [],
+             favorites: [MusicTrack] = []) {
             self.sources = sources
             self.selectedScriptID = selectedScriptID
             self.preferredQuality = preferredQuality
             self.history = history
+            self.playlistHistory = playlistHistory
             self.favorites = favorites
         }
 
@@ -48,6 +52,7 @@ final class MusicLibrary {
             selectedScriptID = try container.decodeIfPresent(UUID.self, forKey: .selectedScriptID)
             preferredQuality = try container.decodeIfPresent(String.self, forKey: .preferredQuality) ?? MusicQuality.q320k.rawValue
             history = try container.decodeIfPresent([MusicTrack].self, forKey: .history) ?? []
+            playlistHistory = try container.decodeIfPresent([MusicPlaylistHistoryEntry].self, forKey: .playlistHistory) ?? []
             favorites = try container.decodeIfPresent([MusicTrack].self, forKey: .favorites) ?? []
         }
     }
@@ -62,6 +67,7 @@ final class MusicLibrary {
     var scriptSources: [MusicSourceEntry] { state.sources.filter { $0.kind == .script } }
     var catalogSources: [MusicSourceEntry] { state.sources.filter { $0.kind == .catalog } }
     var history: [MusicTrack] { state.history }
+    var playlistHistory: [MusicPlaylistHistoryEntry] { state.playlistHistory }
     var favorites: [MusicTrack] { state.favorites }
     var favoriteIDs: Set<String> { Set(favorites.map(\.id)) }
     var preferredQuality: MusicQuality { MusicQuality(rawValue: state.preferredQuality) ?? .q320k }
@@ -183,6 +189,23 @@ final class MusicLibrary {
     }
 
     func clearHistory() throws { try update { $0.history = [] } }
+
+    func rememberPlaylist(_ playlist: MusicPlaylist) throws {
+        let entry = MusicPlaylistHistoryEntry(
+            id: playlist.id,
+            name: playlist.name,
+            trackCount: playlist.trackCount ?? (playlist.tracks.isEmpty ? nil : playlist.tracks.count),
+            subtitle: playlist.subtitle,
+            openedAt: Date()
+        )
+        try update {
+            $0.playlistHistory.removeAll { $0.id == entry.id }
+            $0.playlistHistory.insert(entry, at: 0)
+            $0.playlistHistory = Array($0.playlistHistory.prefix(Self.playlistHistoryLimit))
+        }
+    }
+
+    func clearPlaylistHistory() throws { try update { $0.playlistHistory = [] } }
 
     private var stateFile: URL { directory.appendingPathComponent("library.json") }
 

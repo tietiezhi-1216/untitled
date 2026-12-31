@@ -17,10 +17,27 @@ enum MusicPlatform: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    static let fallbackPriority: [Self] = [.kw, .tx, .wy, .kg, .mg]
+
     static func displayName(for code: String?) -> String? {
         guard let code, let platform = Self(rawValue: code) else { return nil }
         return platform.label
     }
+}
+
+enum MusicPlaylistCategory: String, CaseIterable, Identifiable, Sendable {
+    case recommended = "推荐"
+    case chinese = "华语"
+    case pop = "流行"
+    case nostalgia = "怀旧"
+    case light = "轻音乐"
+    case western = "欧美"
+    case rock = "摇滚"
+    case rap = "说唱"
+    case electronic = "电子"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
 }
 
 enum MusicSearchScope: String, CaseIterable, Identifiable, Sendable {
@@ -105,6 +122,20 @@ struct MusicPlaylist: Equatable, Identifiable, Sendable {
     let name: String
     let tracks: [MusicTrack]
     var trackCount: Int? = nil
+    var playCount: Int? = nil
+    var subtitle: String? = nil
+}
+
+struct MusicPlaylistHistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    var trackCount: Int? = nil
+    var subtitle: String? = nil
+    var openedAt: Date = Date()
+
+    var asPlaylist: MusicPlaylist {
+        MusicPlaylist(id: id, name: name, tracks: [], trackCount: trackCount, subtitle: subtitle)
+    }
 }
 
 struct MusicCatalog: Sendable {
@@ -197,6 +228,21 @@ struct MusicCatalog: Sendable {
     static func formatInterval(_ seconds: Int) -> String {
         let clamped = max(0, seconds)
         return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+
+    static func formatPlayCount(_ count: Int) -> String {
+        guard count > 0 else { return "" }
+        if count >= 100_000_000 {
+            let value = Double(count) / 100_000_000.0
+            let formatted = String(format: "%.1f", value)
+            return "\(formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted)亿"
+        }
+        if count >= 10_000 {
+            let value = Double(count) / 10_000.0
+            let formatted = String(format: "%.1f", value)
+            return "\(formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted)万"
+        }
+        return "\(count)"
     }
 
     private static func intervalSeconds(_ interval: String?) -> Int {

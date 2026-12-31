@@ -51,7 +51,7 @@ enum LXMusicSource {
         return try await validatedPlayURL(reply.url)
     }
 
-    static func probePlayable(_ url: URL, timeout: TimeInterval = 5) async -> URL? {
+    static func probePlayable(_ url: URL, timeout: TimeInterval = 3.5) async -> URL? {
         guard let initial = LXPublicHTTPS(url.absoluteString) else { return nil }
         return await LXAudioProbe.verify(initial, timeout: timeout)
     }
@@ -208,7 +208,7 @@ enum LXMusicSource {
 actor LXSourceRuntime {
     private static let idleTimeout: Duration = .seconds(300)
     private static let initTimeout: Duration = .seconds(25)
-    private static let resolveTimeout: Duration = .seconds(12)
+    private static let resolveTimeout: Duration = .seconds(9)
 
     private struct ActiveProcess {
         let sourceID: UUID
@@ -227,6 +227,7 @@ actor LXSourceRuntime {
     private var nextResolveID = 0
     private var initWaiter: CheckedContinuation<LXSourceCapabilities, any Error>?
     private var resolveWaiters: [Int: CheckedContinuation<String, any Error>] = [:]
+    private var cancelledResolves: Set<Int> = []
 
     init(helperURL: URL = LXMusicSource.helper) {
         self.helperURL = helperURL
@@ -254,7 +255,8 @@ actor LXSourceRuntime {
         return try await task.value
     }
 
-    func resolve(sourceID: UUID, script: Data, platform: String, quality: String, musicInfo: Data) async throws -> URL {
+    func resolve(sourceID: UUID, script: Data, platform: String, quality: String, musicInfo: Data,
+                 timeout: Duration = LXSourceRuntime.resolveTimeout) async throws -> URL {
         guard LXMusicSource.platformsAllowed.contains(platform),
               LXMusicSource.qualitiesAllowed.contains(quality) else { throw LXMusicSource.Failure.unsupported }
         let info = try LXMusicSource.validatedMusicInfo(musicInfo)
@@ -265,10 +267,12 @@ actor LXSourceRuntime {
         }
 
         cancelIdleTimer()
-        defer { scheduleIdleTimer() }
-
         nextResolveID += 1
         let rid = nextResolveID
+        defer {
+            cancelledResolves.remove(rid)
+            if resolveWaiters.isEmpty { scheduleIdleTimer() }
+        }
         let command = LXMusicSource.ResolveCommand(resolveID: rid, platform: platform, quality: quality, musicInfo: info)
 
         let rawURL: String = try await withTaskCancellationHandler {
@@ -277,7 +281,7 @@ actor LXSourceRuntime {
                     try await self.sendResolve(command, on: session.child)
                 }
                 group.addTask {
-                    try await Task.sleep(for: Self.resolveTimeout)
+                    try await Task.sleep(for: timeout)
                     throw LXMusicSource.Failure.deadline
                 }
                 defer { group.cancelAll() }
@@ -368,7 +372,10 @@ actor LXSourceRuntime {
     }
 
     private func sendResolve(_ command: LXMusicSource.ResolveCommand, on child: LXProcess) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
+        if cancelledResolves.remove(command.resolveID) != nil || Task.isCancelled {
+            throw CancellationError()
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             resolveWaiters[command.resolveID] = continuation
             Task {
                 do {
@@ -432,7 +439,7 @@ actor LXSourceRuntime {
                 httpTasks.removeValue(forKey: id)?.cancel()
             }
         case .request:
-            guard let id = reply.id, id > 0, httpTasks[id] == nil, httpTasks.count < 16,
+            guard let id = reply.id, id > 0, httpTasks[id] == nil, httpTasks.count < 24,
                   let request = reply.request else {
                 if let id = reply.id {
                     Task { try? await child.send(LXHTTPResponse(id: id, error: true)) }
@@ -464,6 +471,8 @@ actor LXSourceRuntime {
     private func cancelResolveWaiter(_ rid: Int, error: any Error) {
         if let waiter = resolveWaiters.removeValue(forKey: rid) {
             waiter.resume(throwing: error)
+        } else {
+            cancelledResolves.insert(rid)
         }
     }
 
@@ -514,6 +523,7 @@ actor LXSourceRuntime {
         }
         let waiters = resolveWaiters
         resolveWaiters.removeAll()
+        cancelledResolves.removeAll()
         for waiter in waiters.values {
             waiter.resume(throwing: error)
         }

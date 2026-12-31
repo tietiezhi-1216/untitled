@@ -124,7 +124,7 @@ let lxMusicSourceShim = #"""
       }
     });
     if (typeof url !== 'string' || url.length > maxURL ||
-        ++requestBudget > 60 || requests.size >= 12) {
+        ++requestBudget > 120 || requests.size >= 24) {
       reject();
       return cancel;
     }

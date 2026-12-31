@@ -49,10 +49,11 @@ final class MusicPlayback {
     private(set) var mode: Mode = .sequence
     private(set) var failureMessage: String?
     private(set) var statusNote: String?
+    private(set) var bufferingStatus: String?
 
     private var queue: [MusicTrack] = []
     private var index: Int?
-    @ObservationIgnored private let resolve: @MainActor (MusicTrack, Bool) async throws -> (url: URL, note: String?)
+    @ObservationIgnored private let resolve: @MainActor (MusicTrack, Bool, @escaping @MainActor (String) -> Void) async throws -> (url: URL, note: String?)
     @ObservationIgnored private let didStart: (MusicTrack) -> Void
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var autoSkipTask: Task<Void, Never>?
@@ -70,7 +71,7 @@ final class MusicPlayback {
     @ObservationIgnored private var captureObservers: [AnyCancellable] = []
     @ObservationIgnored private var playbackID = UUID()
 
-    init(resolve: @escaping @MainActor (MusicTrack, Bool) async throws -> (url: URL, note: String?),
+    init(resolve: @escaping @MainActor (MusicTrack, Bool, @escaping @MainActor (String) -> Void) async throws -> (url: URL, note: String?),
          didStart: @escaping (MusicTrack) -> Void = { _ in }) {
         self.resolve = resolve
         self.didStart = didStart
@@ -109,9 +110,11 @@ final class MusicPlayback {
         }
         if isTryingToPlay {
             cancelStallWatchdog()
+            bufferingStatus = nil
             phase = .paused
             player.pause()
         } else {
+            bufferingStatus = "正在缓冲音频…"
             phase = .buffering
             armBufferingWatchdog(id: playbackID)
             player.play()
@@ -159,6 +162,7 @@ final class MusicPlayback {
         duration = 0
         failureMessage = nil
         statusNote = nil
+        bufferingStatus = nil
         consecutiveFailures = 0
         phase = .idle
     }
@@ -186,9 +190,11 @@ final class MusicPlayback {
         if phase == .buffering || player == nil {
             // Tear down any in-flight/stalled AVPlayer AudioQueue immediately before mic capture starts.
             releasePlayer()
+            bufferingStatus = nil
             phase = .paused
         } else {
             cancelStallWatchdog()
+            bufferingStatus = nil
             phase = .paused
             player?.pause()
         }
@@ -199,6 +205,7 @@ final class MusicPlayback {
         pausedByAudioCapture = false
         guard phase == .paused, let index else { return }
         if let player {
+            bufferingStatus = "正在缓冲音频…"
             phase = .buffering
             armBufferingWatchdog(id: playbackID)
             player.play()
@@ -216,16 +223,21 @@ final class MusicPlayback {
         duration = Double(track.duration)
         failureMessage = nil
         statusNote = nil
+        bufferingStatus = "正在解析播放地址…"
         phase = .buffering
         recordedStart = false
         retriedCurrent = forceRefresh
         let id = playbackID
         loadTask = Task { [weak self, resolve] in
             do {
-                let resolved = try await resolve(track, forceRefresh)
+                let resolved = try await resolve(track, forceRefresh) { [weak self] message in
+                    guard let self, self.playbackID == id, self.phase == .buffering else { return }
+                    self.bufferingStatus = message
+                }
                 guard let self, playbackID == id, !Task.isCancelled else { return }
                 loadTask = nil
                 statusNote = resolved.note
+                bufferingStatus = "正在缓冲音频…"
                 startPlayer(resolved.url)
             } catch {
                 guard let self, playbackID == id, !Task.isCancelled else { return }
@@ -281,6 +293,7 @@ final class MusicPlayback {
                 if status == .playing {
                     cancelStallWatchdog()
                     lastProgressTime = Date()
+                    bufferingStatus = nil
                     phase = .playing
                     if let track, !recordedStart {
                         recordedStart = true
@@ -288,6 +301,7 @@ final class MusicPlayback {
                         didStart(track)
                     }
                 } else {
+                    if bufferingStatus == nil { bufferingStatus = "正在缓冲音频…" }
                     phase = .buffering
                     armBufferingWatchdog(id: id)
                 }
@@ -354,6 +368,7 @@ final class MusicPlayback {
             return
         }
         releasePlayer()
+        bufferingStatus = nil
         consecutiveFailures += 1
         let reason = message ?? "当前音源暂时无法播放这首歌。"
         if mode != .repeatOne,
@@ -393,6 +408,7 @@ final class MusicPlayback {
 
     private func releasePlayer() {
         playbackID = UUID()
+        bufferingStatus = nil
         loadTask?.cancel()
         loadTask = nil
         autoSkipTask?.cancel()
