@@ -17,6 +17,7 @@ struct MusicPlaylist: Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let tracks: [MusicTrack]
+    var trackCount: Int? = nil
 }
 
 struct MusicCatalog: Sendable {

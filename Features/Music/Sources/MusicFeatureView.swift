@@ -129,11 +129,14 @@ private struct MusicWorkspace: View {
                 trackList(matches.songs)
             } else if searchKind == .playlists, !matches.playlists.isEmpty {
                 List(matches.playlists) { item in
-                    Button { playlist = item } label: {
+                    Button {
+                        playlist = item
+                        Task { playlist = await model.loadPlaylist(item) }
+                    } label: {
                         HStack {
                             Label(item.name, systemImage: "music.note.list")
                             Spacer()
-                            Text("\(item.tracks.count) 首").foregroundStyle(.secondary)
+                            Text("\(item.trackCount ?? item.tracks.count) 首").foregroundStyle(.secondary)
                             Image(systemName: "chevron.right").font(.caption)
                         }
                         .contentShape(Rectangle())
