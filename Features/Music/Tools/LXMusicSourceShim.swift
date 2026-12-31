@@ -3,7 +3,6 @@ let lxMusicSourceShim = #"""
   'use strict';
   const parse = JSON.parse, stringify = JSON.stringify;
   const from = Array.from, keys = Object.keys, isArray = Array.isArray;
-  const PromiseValue = Promise;
   const resolved = Promise.resolve.bind(Promise);
   const defer = (callback) => resolved().then(callback);
   const maxBuffer = 262144;
@@ -13,8 +12,9 @@ let lxMusicSourceShim = #"""
   const qualities = ['128k', '320k', 'flac', 'flac24bit'];
   const requests = new Map();
   const timers = new Map();
-  let nextID = 0, requestCount = 0;
-  let capabilities, handler, operation, started = false, finished = false;
+  let nextID = 0, requestBudget = 0;
+  let capabilities, handler, operation, ready = false, finished = false;
+  let pendingResolves = [];
 
   function emit(kind, value = {}) { post(stringify({ kind, ...value })); }
   function finish(kind, value) {
@@ -24,21 +24,65 @@ let lxMusicSourceShim = #"""
   }
   function fail(code) { finish('error', { code }); }
 
-  function run() {
-    if (finished || started || !operation || !capabilities || !handler) return;
-    started = true;
-    if (!keys(capabilities).length) return fail('noPlayback');
-    if (operation.operation === 'inspect') return finish('capabilities', { platforms: capabilities });
-    if (!capabilities[operation.platform]?.includes(operation.quality)) return fail('unsupported');
+  function scriptMeta() {
+    return {
+      name: scriptInfo.name || '',
+      version: scriptInfo.version || '',
+      author: scriptInfo.author || '',
+      description: scriptInfo.description || '',
+      homepage: scriptInfo.homepage || '',
+    };
+  }
+
+  function runResolve(task) {
+    if (finished) return;
+    const rid = task.resolveID;
+    if (!capabilities[task.platform]?.includes(task.quality)) {
+      emit('resolveError', { resolveID: rid, code: 'unsupported' });
+      return;
+    }
+    requestBudget = 0;
     try {
-      const result = handler({ source: operation.platform, action: 'musicUrl', info: {
-        type: operation.quality, musicInfo: parse(operation.musicInfo),
-      } });
+      const result = handler({
+        source: task.platform,
+        action: 'musicUrl',
+        info: { type: task.quality, musicInfo: parse(task.musicInfo) },
+      });
       resolved(result).then(url => {
-        if (typeof url !== 'string' || !url.length || url.length > maxURL) return fail('badURL');
-        finish('url', { url });
-      }, () => fail('playback'));
-    } catch (_) { fail('playback'); }
+        if (finished) return;
+        if (typeof url !== 'string' || !url.length || url.length > maxURL) {
+          emit('resolveError', { resolveID: rid, code: 'badURL' });
+          return;
+        }
+        emit('url', { resolveID: rid, url });
+      }, () => {
+        if (!finished) emit('resolveError', { resolveID: rid, code: 'playback' });
+      });
+    } catch (_) {
+      emit('resolveError', { resolveID: rid, code: 'playback' });
+    }
+  }
+
+  function maybeReady() {
+    if (finished || ready || !operation || !capabilities || !handler) return;
+    if (!keys(capabilities).length) return fail('noPlayback');
+    ready = true;
+    if (operation.operation === 'inspect') {
+      return finish('capabilities', { platforms: capabilities, meta: scriptMeta() });
+    }
+    if (operation.operation === 'resolve') {
+      runResolve({
+        resolveID: 0,
+        platform: operation.platform,
+        quality: operation.quality,
+        musicInfo: operation.musicInfo,
+      });
+      return;
+    }
+    emit('capabilities', { platforms: capabilities, meta: scriptMeta() });
+    const queued = pendingResolves;
+    pendingResolves = [];
+    for (const task of queued) runResolve(task);
   }
 
   function on(event, callback) {
@@ -46,7 +90,7 @@ let lxMusicSourceShim = #"""
       throw new TypeError('Invalid LX request listener');
     }
     handler = callback;
-    defer(run);
+    defer(maybeReady);
   }
 
   function send(event, info) {
@@ -61,7 +105,7 @@ let lxMusicSourceShim = #"""
       if (supported.length) declared[source] = supported;
     }
     capabilities = declared;
-    defer(run);
+    defer(maybeReady);
   }
 
   function request(url, options, callback) {
@@ -76,11 +120,11 @@ let lxMusicSourceShim = #"""
     const reject = () => defer(() => {
       if (active && !finished) {
         try { callback(new Error('Untitled could not make this LX request')); }
-        catch (_) { fail('script'); }
+        catch (_) { if (!ready) fail('script'); }
       }
     });
     if (typeof url !== 'string' || url.length > maxURL ||
-        ++requestCount > 60 || requests.size >= 8) {
+        ++requestBudget > 60 || requests.size >= 12) {
       reject();
       return cancel;
     }
@@ -114,12 +158,12 @@ let lxMusicSourceShim = #"""
       id = ++nextID;
       requests.set(id, callback);
       emit('request', { id, request: { url, method, headers, body,
-        timeout: Number.isFinite(input.timeout) ? Math.trunc(Math.min(30000, Math.max(100, input.timeout))) : 5000 } });
+        timeout: Number.isFinite(input.timeout) ? Math.trunc(Math.min(30000, Math.max(100, input.timeout))) : 15000 } });
     } catch (_) { requests.delete(id); reject(); }
     return cancel;
   }
 
-  function accept(packet) {
+  function acceptResponse(packet) {
     const callback = requests.get(packet.id);
     if (!callback || finished) return;
     requests.delete(packet.id);
@@ -130,12 +174,26 @@ let lxMusicSourceShim = #"""
         try { body = parse(body); } catch (_) { }
       }
       callback(null, { statusCode: packet.statusCode, headers: packet.headers, body }, body);
-    } catch (_) { fail('script'); }
+    } catch (_) { if (!ready) fail('script'); }
+  }
+
+  function dispatch(json) {
+    const packet = parse(json);
+    if (packet.kind === 'shutdown') {
+      finished = true;
+      return;
+    }
+    if (packet.kind === 'resolve') {
+      if (ready) runResolve(packet);
+      else pendingResolves.push(packet);
+      return;
+    }
+    acceptResponse(packet);
   }
 
   function setTimer(repeat, callback, delay, args) {
     if (typeof callback !== 'function' || timers.size >= 64) throw new TypeError('Invalid LX timer');
-    const wait = Math.min(10000, Math.max(1, Number(delay) || 0));
+    const wait = Math.min(30000, Math.max(1, Number(delay) || 0));
     const id = ++nextID;
     timers.set(id, { callback, args, at: clock() + wait, wait: repeat ? wait : 0 });
     return id;
@@ -145,7 +203,7 @@ let lxMusicSourceShim = #"""
       if (finished || !timers.has(id) || timer.at > clock()) continue;
       if (timer.wait) timer.at = clock() + timer.wait;
       else timers.delete(id);
-      try { timer.callback(...timer.args); } catch (_) { fail('script'); }
+      try { timer.callback(...timer.args); } catch (_) { if (!ready) fail('script'); }
     }
     let wait = -1;
     for (const timer of timers.values()) {
@@ -169,15 +227,17 @@ let lxMusicSourceShim = #"""
   }
   function decode(text) {
     if (typeof text !== 'string' || text.length > Math.ceil(maxBuffer / 3) * 4) throw new TypeError('Invalid LX buffer');
-    text = text.replace(/=+$/, '');
+    text = text.replace(/\s+/g, '').replace(/=+$/, '');
     const bytes = new Uint8Array(Math.floor(text.length * 3 / 4));
     let accumulator = 0, bits = 0, offset = 0;
     for (const char of text) {
-      accumulator = (accumulator << 6) | alphabet.indexOf(char);
+      const idx = alphabet.indexOf(char);
+      if (idx < 0) continue;
+      accumulator = (accumulator << 6) | idx;
       bits += 6;
       if (bits >= 8) { bits -= 8; bytes[offset++] = (accumulator >>> bits) & 255; }
     }
-    return bytes;
+    return bytes.subarray(0, offset);
   }
   function tool(action, data, first = '', second = '', third = '') {
     const result = utility(action, data, first, second, third);
@@ -211,9 +271,26 @@ let lxMusicSourceShim = #"""
     async inflate(bytes) { return decode(tool('inflate', encode(bytes))); },
     async deflate(bytes) { return decode(tool('deflate', encode(bytes))); },
   });
+  const BufferShim = Object.freeze({
+    from(value, encoding = 'utf8') {
+      const bytes = buffer.from(value, encoding);
+      bytes.toString = function (fmt = 'utf8') { return buffer.bufToString(this, fmt); };
+      return bytes;
+    },
+    alloc(size) {
+      const n = Math.min(maxBuffer, Math.max(0, Number(size) || 0));
+      const bytes = new Uint8Array(n);
+      bytes.toString = function (fmt = 'utf8') { return buffer.bufToString(this, fmt); };
+      return bytes;
+    },
+    isBuffer(v) { return v instanceof Uint8Array; },
+  });
   Object.defineProperties(globalThis, {
     lx: { value: Object.freeze({ version: '2.0.0', env: 'desktop', currentScriptInfo: Object.freeze(scriptInfo),
       EVENT_NAMES: eventNames, on, send, request, utils: Object.freeze({ buffer, crypto, zlib }) }) },
+    Buffer: { value: BufferShim },
+    btoa: { value: (str) => encode(buffer.from(String(str), 'latin1')) },
+    atob: { value: (b64) => buffer.bufToString(decode(String(b64)), 'latin1') },
     console: { value: Object.freeze({ log() {}, info() {}, warn() {}, error() {}, debug() {} }) },
     setTimeout: { value: (fn, delay, ...args) => setTimer(false, fn, delay, args) },
     setInterval: { value: (fn, delay, ...args) => setTimer(true, fn, delay, args) },
@@ -222,8 +299,8 @@ let lxMusicSourceShim = #"""
   });
   return {
     initialize(json) { operation = parse(json); },
-    start() { run(); },
-    response(json) { accept(parse(json)); },
+    start() { maybeReady(); },
+    dispatch,
     tick,
     done: () => finished,
   };

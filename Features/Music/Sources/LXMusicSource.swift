@@ -1,20 +1,32 @@
 import CFNetwork
+import CryptoKit
 import Darwin
 import Foundation
 import os
 import Security
 
+struct LXSourceMetadata: Codable, Equatable, Sendable {
+    var name: String = ""
+    var version: String = ""
+    var author: String = ""
+    var description: String = ""
+    var homepage: String = ""
+}
+
 struct LXSourceCapabilities: Codable, Equatable, Sendable {
     let platforms: [String: [String]]
+    var meta: LXSourceMetadata = .init()
 }
 
 enum LXMusicSource {
-    private static let helperIdentifier = "com.untitled.app.lx-music-source"
-    private static let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/UntitledLXMusicSource")
+    fileprivate static let helperIdentifier = "com.untitled.app.lx-music-source"
+    fileprivate static let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/UntitledLXMusicSource")
     private static let active = OSAllocatedUnfairLock(initialState: 0)
-    private static let scriptLimit = 2 * 1024 * 1024
-    private static let infoLimit = 32 * 1024
-    private static let frameLimit = 512 * 1024
+    fileprivate static let scriptLimit = 2 * 1024 * 1024
+    fileprivate static let infoLimit = 32 * 1024
+    fileprivate static let frameLimit = 512 * 1024
+    fileprivate static let platformsAllowed: Set<String> = ["kw", "kg", "tx", "wy", "mg"]
+    fileprivate static let qualitiesAllowed: Set<String> = ["128k", "320k", "flac", "flac24bit"]
 
     static func inspect(_ script: Data) async throws -> LXSourceCapabilities {
         try await inspect(script, helperURL: helper)
@@ -26,36 +38,64 @@ enum LXMusicSource {
 
     static func inspect(_ script: Data, helperURL: URL, deadline: Duration = .seconds(30)) async throws -> LXSourceCapabilities {
         let reply = try await run(.init(operation: .inspect, script: scriptText(script)), helperURL: helperURL, deadline: deadline)
+        return try validateCapabilities(reply)
+    }
+
+    static func resolve(_ script: Data, platform: String, musicInfo: Data, quality: String,
+                        helperURL: URL, deadline: Duration = .seconds(15)) async throws -> URL {
+        guard platformsAllowed.contains(platform), qualitiesAllowed.contains(quality) else { throw Failure.unsupported }
+        let info = try validatedMusicInfo(musicInfo)
+        let operation = Payload(operation: .resolve, script: try scriptText(script), platform: platform,
+                                quality: quality, musicInfo: info)
+        let reply = try await run(operation, helperURL: helperURL, deadline: deadline)
+        return try await validatedPlayURL(reply.url)
+    }
+
+    static func probePlayable(_ url: URL, timeout: TimeInterval = 5) async -> URL? {
+        guard let initial = LXPublicHTTPS(url.absoluteString) else { return nil }
+        return await LXAudioProbe.verify(initial, timeout: timeout)
+    }
+
+    fileprivate static func validateCapabilities(_ reply: Reply) throws -> LXSourceCapabilities {
         guard reply.kind == .capabilities, let platforms = reply.platforms,
               !platforms.isEmpty, platforms.keys.allSatisfy({ platformsAllowed.contains($0) }),
               platforms.values.allSatisfy({ !$0.isEmpty && Set($0).count == $0.count && qualitiesAllowed.isSuperset(of: $0) }) else {
             throw Failure.noPlayback
         }
-        return .init(platforms: platforms)
+        return .init(platforms: platforms, meta: reply.meta ?? .init())
     }
 
-    static func resolve(_ script: Data, platform: String, musicInfo: Data, quality: String,
-                        helperURL: URL, deadline: Duration = .seconds(30)) async throws -> URL {
-        guard platformsAllowed.contains(platform), qualitiesAllowed.contains(quality) else { throw Failure.unsupported }
-        guard musicInfo.count <= infoLimit, let info = String(data: musicInfo, encoding: .utf8),
-              (try? JSONSerialization.jsonObject(with: musicInfo)) is [String: Any] else { throw Failure.musicInfo }
-        let operation = Payload(operation: .resolve, script: try scriptText(script), platform: platform,
-                                quality: quality, musicInfo: info)
-        let reply = try await run(operation, helperURL: helperURL, deadline: deadline)
-        guard reply.kind == .url, let text = reply.url,
-              let destination = LXPublicHTTPS(text) else { throw Failure.badURL }
-        _ = try await destination.publicAddress()
+    fileprivate static func validatedMusicInfo(_ data: Data) throws -> String {
+        guard data.count <= infoLimit, let info = String(data: data, encoding: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { throw Failure.musicInfo }
+        return info
+    }
+
+    fileprivate static func validatedPlayURL(_ text: String?) async throws -> URL {
+        guard let text, let destination = LXPublicHTTPS(text) else { throw Failure.badURL }
+        let route = (try? LXHTTPSRoute.current(for: destination.url)) ?? .direct
+        if case .direct = route {
+            _ = try await destination.publicAddress()
+        }
         return destination.url
     }
 
-    private static let platformsAllowed: Set<String> = ["kw", "kg", "tx", "wy", "mg"]
-    private static let qualitiesAllowed: Set<String> = ["128k", "320k", "flac", "flac24bit"]
-
-    private static func scriptText(_ data: Data) throws -> String {
+    fileprivate static func scriptText(_ data: Data) throws -> String {
         guard !data.isEmpty, data.count <= scriptLimit, let script = String(data: data, encoding: .utf8) else {
             throw Failure.scriptFile
         }
         return script
+    }
+
+    fileprivate static func validateHelper(_ url: URL) throws {
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let fields = information as? [String: Any], fields[kSecCodeInfoIdentifier as String] as? String == helperIdentifier,
+              let entitlements = fields[kSecCodeInfoEntitlementsDict as String] as? [String: Bool],
+              entitlements == ["com.apple.security.app-sandbox": true] else { throw Failure.helper }
     }
 
     private static func run(_ payload: Payload, helperURL: URL, deadline: Duration) async throws -> Reply {
@@ -71,27 +111,15 @@ enum LXMusicSource {
         let child = try LXProcess(helperURL)
         return try await child.bounded(by: deadline) {
             try await child.send(payload)
-            return try await listen(to: child, allowNetwork: true)
+            return try await listenOneShot(to: child)
         }
     }
 
-    private static func validateHelper(_ url: URL) throws {
-        var code: SecStaticCode?
-        var information: CFDictionary?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess,
-              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let fields = information as? [String: Any], fields[kSecCodeInfoIdentifier as String] as? String == helperIdentifier,
-              let entitlements = fields[kSecCodeInfoEntitlementsDict as String] as? [String: Bool],
-              entitlements == ["com.apple.security.app-sandbox": true] else { throw Failure.helper }
-    }
-
-    private static func listen(to child: LXProcess, allowNetwork: Bool) async throws -> Reply {
+    private static func listenOneShot(to child: LXProcess) async throws -> Reply {
         var requests: [Int: Task<Void, Never>] = [:]
-        // Requests can complete while the helper is sending additional frames.
         let outcome: Result<Reply, any Error>
         do {
-            outcome = .success(try await readReply(from: child, allowNetwork: allowNetwork, requests: &requests))
+            outcome = .success(try await readOneShot(from: child, requests: &requests))
         } catch { outcome = .failure(error) }
         child.stop()
         for request in requests.values { request.cancel() }
@@ -99,23 +127,19 @@ enum LXMusicSource {
         return try outcome.get()
     }
 
-    private static func readReply(from child: LXProcess, allowNetwork: Bool,
-                                  requests: inout [Int: Task<Void, Never>]) async throws -> Reply {
+    private static func readOneShot(from child: LXProcess, requests: inout [Int: Task<Void, Never>]) async throws -> Reply {
         for _ in 0..<256 {
             try Task.checkCancellation()
             let line = try await child.readLine(limit: frameLimit)
             guard let reply = try? JSONDecoder().decode(Reply.self, from: line) else { throw Failure.helper }
             switch reply.kind {
             case .capabilities, .url: return reply
-            case .error: throw reply.code ?? Failure.script
+            case .error, .resolveError: throw reply.code ?? Failure.script
             case .cancel:
-                if let id = reply.id { requests[id]?.cancel() }
+                if let id = reply.id { requests[id]?.cancel(); requests.removeValue(forKey: id) }
             case .request:
-                guard let id = reply.id, id > 0, requests[id] == nil, requests.count < 16 else { throw Failure.request }
-                guard allowNetwork, let request = reply.request else {
-                    try await child.send(LXHTTPResponse(id: id, error: true))
-                    continue
-                }
+                guard let id = reply.id, id > 0, requests[id] == nil, requests.count < 16,
+                      let request = reply.request else { throw Failure.request }
                 requests[id] = Task {
                     let response = (try? await LXHTTP.send(request, id: id)) ?? LXHTTPResponse(id: id, error: true)
                     if !Task.isCancelled { try? await child.send(response) }
@@ -125,8 +149,8 @@ enum LXMusicSource {
         throw Failure.request
     }
 
-    private struct Payload: Encodable, Sendable {
-        enum Operation: String, Encodable { case inspect, resolve }
+    fileprivate struct Payload: Encodable, Sendable {
+        enum Operation: String, Encodable { case inspect, resolve, session }
         let operation: Operation
         let script: String
         var platform: String? = nil
@@ -134,17 +158,31 @@ enum LXMusicSource {
         var musicInfo: String? = nil
     }
 
-    private struct Reply: Decodable, Sendable {
-        enum Kind: String, Decodable { case capabilities, url, error, request, cancel }
+    fileprivate struct ResolveCommand: Encodable, Sendable {
+        let kind = "resolve"
+        let resolveID: Int
+        let platform: String
+        let quality: String
+        let musicInfo: String
+    }
+
+    fileprivate struct ShutdownCommand: Encodable, Sendable {
+        let kind = "shutdown"
+    }
+
+    fileprivate struct Reply: Decodable, Sendable {
+        enum Kind: String, Decodable { case capabilities, url, error, resolveError, request, cancel }
         let kind: Kind
         let platforms: [String: [String]]?
+        let meta: LXSourceMetadata?
         let url: String?
         let code: Failure?
         let id: Int?
+        let resolveID: Int?
         let request: LXHTTPRequest?
     }
 
-    fileprivate enum Failure: String, Decodable, LocalizedError {
+    enum Failure: String, Decodable, LocalizedError {
         case helper, scriptFile, script, musicInfo, noPlayback, unsupported, playback, badURL, deadline, busy, request
 
         var errorDescription: String? {
@@ -154,13 +192,336 @@ enum LXMusicSource {
             case .script: "LX 音源脚本执行失败，请检查脚本。"
             case .musicInfo: "这首歌曲的 LX 播放信息无效。"
             case .noPlayback: "LX 音源脚本没有声明可用的在线播放平台和音质。"
-            case .unsupported: "LX 音源脚本不支持这个平台或音质。"
-            case .playback: "LX 音源脚本无法获取播放地址。"
-            case .badURL: "LX 音源脚本需要返回公网 HTTPS 播放地址。"
+            case .unsupported: "当前音源不支持这个平台或音质。"
+            case .playback: "当前音源无法获取播放地址。"
+            case .badURL: "LX 音源脚本返回了无效的播放地址。"
             case .deadline: "LX 音源脚本执行超时。"
             case .busy: "LX 音源正忙，请稍后再试。"
             case .request: "LX 音源的网络请求无效或超出限制。"
             }
+        }
+    }
+}
+
+/// Manages a single long-lived helper process for the active LX source script, matching LX Music Desktop's
+/// initialize-once runtime model while keeping idle cleanup, strict timeouts, and full lifecycle teardown.
+actor LXSourceRuntime {
+    private static let idleTimeout: Duration = .seconds(300)
+    private static let initTimeout: Duration = .seconds(25)
+    private static let resolveTimeout: Duration = .seconds(12)
+
+    private struct ActiveProcess {
+        let sourceID: UUID
+        let digest: Data
+        let child: LXProcess
+        let capabilities: LXSourceCapabilities
+    }
+
+    private let helperURL: URL
+    private var active: ActiveProcess?
+    private var currentSessionID: UUID?
+    private var pendingInit: (sourceID: UUID, digest: Data, task: Task<LXSourceCapabilities, any Error>)?
+    private var readerTask: Task<Void, Never>?
+    private var idleTask: Task<Void, Never>?
+    private var httpTasks: [Int: Task<Void, Never>] = [:]
+    private var nextResolveID = 0
+    private var initWaiter: CheckedContinuation<LXSourceCapabilities, any Error>?
+    private var resolveWaiters: [Int: CheckedContinuation<String, any Error>] = [:]
+
+    init(helperURL: URL = LXMusicSource.helper) {
+        self.helperURL = helperURL
+    }
+
+    func prepare(sourceID: UUID, script: Data) async throws -> LXSourceCapabilities {
+        try Task.checkCancellation()
+        cancelIdleTimer()
+        let digest = Data(SHA256.hash(data: script))
+        if let active, active.sourceID == sourceID, active.digest == digest, active.child.isRunning {
+            scheduleIdleTimer()
+            return active.capabilities
+        }
+        if let pendingInit, pendingInit.sourceID == sourceID, pendingInit.digest == digest {
+            return try await pendingInit.task.value
+        }
+        pendingInit?.task.cancel()
+        let task = Task { try await self.startSession(sourceID: sourceID, script: script, digest: digest) }
+        pendingInit = (sourceID, digest, task)
+        defer {
+            if pendingInit?.sourceID == sourceID, pendingInit?.digest == digest {
+                pendingInit = nil
+            }
+        }
+        return try await task.value
+    }
+
+    func resolve(sourceID: UUID, script: Data, platform: String, quality: String, musicInfo: Data) async throws -> URL {
+        guard LXMusicSource.platformsAllowed.contains(platform),
+              LXMusicSource.qualitiesAllowed.contains(quality) else { throw LXMusicSource.Failure.unsupported }
+        let info = try LXMusicSource.validatedMusicInfo(musicInfo)
+        _ = try await prepare(sourceID: sourceID, script: script)
+        guard let session = active, session.child.isRunning else { throw LXMusicSource.Failure.helper }
+        guard session.capabilities.platforms[platform]?.contains(quality) == true else {
+            throw LXMusicSource.Failure.unsupported
+        }
+
+        cancelIdleTimer()
+        defer { scheduleIdleTimer() }
+
+        nextResolveID += 1
+        let rid = nextResolveID
+        let command = LXMusicSource.ResolveCommand(resolveID: rid, platform: platform, quality: quality, musicInfo: info)
+
+        let rawURL: String = try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: String.self) { group in
+                group.addTask {
+                    try await self.sendResolve(command, on: session.child)
+                }
+                group.addTask {
+                    try await Task.sleep(for: Self.resolveTimeout)
+                    throw LXMusicSource.Failure.deadline
+                }
+                defer { group.cancelAll() }
+                do {
+                    guard let value = try await group.next() else { throw LXMusicSource.Failure.playback }
+                    return value
+                } catch {
+                    self.cancelResolveWaiter(rid, error: error)
+                    if case LXMusicSource.Failure.deadline = error {
+                        // Reset a wedged script process only if it stopped responding.
+                        self.resetIfUnhealthy(sourceID: sourceID)
+                    }
+                    throw error
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelResolveWaiter(rid, error: CancellationError()) }
+        }
+
+        return try await LXMusicSource.validatedPlayURL(rawURL)
+    }
+
+    func shutdown() async {
+        pendingInit?.task.cancel()
+        pendingInit = nil
+        cancelIdleTimer()
+        tearDown(error: CancellationError())
+    }
+
+    private func startSession(sourceID: UUID, script: Data, digest: Data) async throws -> LXSourceCapabilities {
+        tearDown(error: CancellationError())
+        let text = try LXMusicSource.scriptText(script)
+        try LXMusicSource.validateHelper(helperURL)
+        let child = try LXProcess(helperURL)
+        let sessionID = UUID()
+        currentSessionID = sessionID
+
+        let readLoop = Task { [weak self] in
+            guard let self else { return }
+            await self.pump(child: child, sessionID: sessionID)
+        }
+        readerTask = readLoop
+
+        let capabilities: LXSourceCapabilities
+        do {
+            capabilities = try await withTaskCancellationHandler {
+                try await withThrowingTaskGroup(of: LXSourceCapabilities.self) { group in
+                    group.addTask {
+                        try await self.sendInit(script: text, on: child)
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: Self.initTimeout)
+                        throw LXMusicSource.Failure.deadline
+                    }
+                    defer { group.cancelAll() }
+                    guard let caps = try await group.next() else { throw LXMusicSource.Failure.helper }
+                    return caps
+                }
+            } onCancel: {
+                Task { await self.tearDownIfCurrent(sessionID, error: CancellationError()) }
+            }
+        } catch {
+            tearDownIfCurrent(sessionID, error: error)
+            child.stop()
+            throw error
+        }
+
+        guard currentSessionID == sessionID else {
+            child.stop()
+            throw CancellationError()
+        }
+        active = ActiveProcess(sourceID: sourceID, digest: digest, child: child, capabilities: capabilities)
+        scheduleIdleTimer()
+        return capabilities
+    }
+
+    private func sendInit(script: String, on child: LXProcess) async throws -> LXSourceCapabilities {
+        try await withCheckedThrowingContinuation { continuation in
+            initWaiter = continuation
+            Task {
+                do {
+                    try await child.send(LXMusicSource.Payload(operation: .session, script: script))
+                } catch {
+                    self.failInit(with: error)
+                }
+            }
+        }
+    }
+
+    private func sendResolve(_ command: LXMusicSource.ResolveCommand, on child: LXProcess) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            resolveWaiters[command.resolveID] = continuation
+            Task {
+                do {
+                    try await child.send(command)
+                } catch {
+                    self.cancelResolveWaiter(command.resolveID, error: error)
+                }
+            }
+        }
+    }
+
+    private func pump(child: LXProcess, sessionID: UUID) async {
+        while !Task.isCancelled {
+            do {
+                let line = try await child.readLine(limit: LXMusicSource.frameLimit)
+                guard currentSessionID == sessionID else { return }
+                guard let reply = try? JSONDecoder().decode(LXMusicSource.Reply.self, from: line) else {
+                    tearDownIfCurrent(sessionID, error: LXMusicSource.Failure.helper)
+                    return
+                }
+                handleReply(reply, child: child, sessionID: sessionID)
+            } catch {
+                tearDownIfCurrent(sessionID, error: LXMusicSource.Failure.helper)
+                return
+            }
+        }
+    }
+
+    private func handleReply(_ reply: LXMusicSource.Reply, child: LXProcess, sessionID: UUID) {
+        guard currentSessionID == sessionID else { return }
+        switch reply.kind {
+        case .capabilities:
+            do {
+                let caps = try LXMusicSource.validateCapabilities(reply)
+                if let waiter = initWaiter {
+                    initWaiter = nil
+                    waiter.resume(returning: caps)
+                }
+            } catch {
+                failInit(with: error)
+                tearDownIfCurrent(sessionID, error: error)
+            }
+        case .url:
+            if let rid = reply.resolveID, let waiter = resolveWaiters.removeValue(forKey: rid) {
+                if let url = reply.url {
+                    waiter.resume(returning: url)
+                } else {
+                    waiter.resume(throwing: LXMusicSource.Failure.badURL)
+                }
+            }
+        case .resolveError:
+            if let rid = reply.resolveID, let waiter = resolveWaiters.removeValue(forKey: rid) {
+                waiter.resume(throwing: reply.code ?? LXMusicSource.Failure.playback)
+            }
+        case .error:
+            let err = reply.code ?? LXMusicSource.Failure.script
+            failInit(with: err)
+            tearDownIfCurrent(sessionID, error: err)
+        case .cancel:
+            if let id = reply.id {
+                httpTasks.removeValue(forKey: id)?.cancel()
+            }
+        case .request:
+            guard let id = reply.id, id > 0, httpTasks[id] == nil, httpTasks.count < 16,
+                  let request = reply.request else {
+                if let id = reply.id {
+                    Task { try? await child.send(LXHTTPResponse(id: id, error: true)) }
+                }
+                return
+            }
+            httpTasks[id] = Task { [weak self] in
+                let response = (try? await LXHTTP.send(request, id: id)) ?? LXHTTPResponse(id: id, error: true)
+                if !Task.isCancelled {
+                    try? await child.send(response)
+                }
+                guard let self else { return }
+                await self.finishHTTP(id)
+            }
+        }
+    }
+
+    private func finishHTTP(_ id: Int) {
+        httpTasks.removeValue(forKey: id)
+    }
+
+    private func failInit(with error: any Error) {
+        if let waiter = initWaiter {
+            initWaiter = nil
+            waiter.resume(throwing: error)
+        }
+    }
+
+    private func cancelResolveWaiter(_ rid: Int, error: any Error) {
+        if let waiter = resolveWaiters.removeValue(forKey: rid) {
+            waiter.resume(throwing: error)
+        }
+    }
+
+    private func resetIfUnhealthy(sourceID: UUID) {
+        if active?.sourceID == sourceID, resolveWaiters.isEmpty {
+            // Keep healthy process alive if only a single network resolve timed out, unless process died.
+            if active?.child.isRunning != true {
+                tearDown(error: LXMusicSource.Failure.helper)
+            }
+        }
+    }
+
+    private func scheduleIdleTimer() {
+        cancelIdleTimer()
+        guard active != nil else { return }
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.idleTimeout)
+            guard !Task.isCancelled, let self else { return }
+            await self.shutdownIfIdle()
+        }
+    }
+
+    private func cancelIdleTimer() {
+        idleTask?.cancel()
+        idleTask = nil
+    }
+
+    private func shutdownIfIdle() {
+        guard resolveWaiters.isEmpty, initWaiter == nil else { return }
+        tearDown(error: CancellationError())
+    }
+
+    private func tearDownIfCurrent(_ sessionID: UUID, error: any Error) {
+        guard currentSessionID == sessionID else { return }
+        tearDown(error: error)
+    }
+
+    private func tearDown(error: any Error) {
+        currentSessionID = nil
+        cancelIdleTimer()
+        readerTask?.cancel()
+        readerTask = nil
+        for task in httpTasks.values { task.cancel() }
+        httpTasks.removeAll()
+        if let waiter = initWaiter {
+            initWaiter = nil
+            waiter.resume(throwing: error)
+        }
+        let waiters = resolveWaiters
+        resolveWaiters.removeAll()
+        for waiter in waiters.values {
+            waiter.resume(throwing: error)
+        }
+        if let process = active?.child {
+            active = nil
+            process.stop()
+        } else {
+            active = nil
         }
     }
 }
@@ -174,6 +535,7 @@ private struct LXHTTPRequest: Decodable, Sendable {
 }
 
 private struct LXHTTPResponse: Encodable, Sendable {
+    let kind = "response"
     let id: Int
     var error = false
     var statusCode: Int? = nil
@@ -286,15 +648,24 @@ enum LXHTTPSRoute: Equatable {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = timeout
-        // The default proxy dictionary lets CFNetwork apply the system route using the original HTTPS hostname.
         return configuration
     }
 }
 
 private final class LXProxySessionDelegate: NSObject, URLSessionTaskDelegate {
+    private let allowPublicRedirects: Bool
+
+    init(allowPublicRedirects: Bool = false) {
+        self.allowPublicRedirects = allowPublicRedirects
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
+        if allowPublicRedirects, let target = request.url, LXPublicHTTPS(target.absoluteString) != nil {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -317,49 +688,191 @@ private final class LXProxySessionDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+private enum LXAudioProbe {
+    private static let maxRedirects = 5
+    private static let badContentPrefixes = ["text/html", "text/plain", "application/json", "application/xml", "text/xml"]
+
+    static func verify(_ initial: LXPublicHTTPS, timeout: TimeInterval) async -> URL? {
+        var current = initial
+        for _ in 0...maxRedirects {
+            try? Task.checkCancellation()
+            if Task.isCancelled { return nil }
+            let route = (try? LXHTTPSRoute.current(for: current.url)) ?? .direct
+            let result = await singleProbe(current, route: route, timeout: timeout)
+            switch result {
+            case .playable(let url):
+                return url
+            case .redirect(let location):
+                guard let resolved = URL(string: location, relativeTo: current.url)?.absoluteURL,
+                      let next = LXPublicHTTPS(resolved.absoluteString) else { return nil }
+                current = next
+            case .failed:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private enum ProbeResult {
+        case playable(URL), redirect(String), failed
+    }
+
+    private static func singleProbe(_ destination: LXPublicHTTPS, route: LXHTTPSRoute, timeout: TimeInterval) async -> ProbeResult {
+        var request = URLRequest(url: destination.url, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        request.setValue("Untitled", forHTTPHeaderField: "User-Agent")
+
+        let ms = Int(max(1000, timeout * 1000))
+        switch route {
+        case .direct:
+            guard let address = try? await destination.publicAddress() else { return .failed }
+            return await curlProbe(request, address: address, timeout: ms, proxy: nil)
+        case .systemProxy(let host, let port):
+            if destination.url.scheme?.lowercased() == "http" {
+                return await curlProbe(request, address: nil, timeout: ms, proxy: "\(host):\(port)")
+            }
+            return await sessionProbe(request, timeout: timeout)
+        }
+    }
+
+    private static func sessionProbe(_ request: URLRequest, timeout: TimeInterval) async -> ProbeResult {
+        let session = URLSession(configuration: LXHTTPSRoute.proxyConfiguration(timeout: timeout),
+                                 delegate: LXProxySessionDelegate(allowPublicRedirects: false), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        guard let (bytes, response) = try? await session.bytes(for: request),
+              let http = response as? HTTPURLResponse else { return .failed }
+        if (300...399).contains(http.statusCode),
+           let location = http.value(forHTTPHeaderField: "Location"), !location.isEmpty {
+            return .redirect(location)
+        }
+        guard [200, 206].contains(http.statusCode) else { return .failed }
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if badContentPrefixes.contains(where: { contentType.hasPrefix($0) }) { return .failed }
+        var received = 0
+        do {
+            for try await _ in bytes {
+                received += 1
+                if received >= 16 { break }
+            }
+        } catch {
+            if received < 16 { return .failed }
+        }
+        guard received > 0, let finalURL = request.url else { return .failed }
+        return .playable(finalURL)
+    }
+
+    private static func curlProbe(_ request: URLRequest, address: String?, timeout: Int, proxy: String?) async -> ProbeResult {
+        guard let url = request.url else { return .failed }
+        let secure = url.scheme?.lowercased() != "http"
+        let port = url.port ?? (secure ? 443 : 80)
+        var config = ["silent", "globoff", "include", "proto = \"=http,https\"", "max-redirs = 0",
+                      "max-time = \(Double(timeout) / 1000)", "range = \"0-1023\""]
+        config.append(LXHTTP.option("url", url.absoluteString))
+        if let proxy {
+            config.append(LXHTTP.option("proxy", "http://\(proxy)"))
+        } else if let address {
+            let endpoint = address.contains(":") ? "[\(address)]" : address
+            config.append(LXHTTP.option("connect-to", ":\(port):\(endpoint):\(port)"))
+        }
+        config.append(LXHTTP.option("header", "User-Agent: Untitled"))
+        let input = Data((config.joined(separator: "\n") + "\n").utf8)
+        guard let curl = try? LXProcess(URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["--disable", "--config", "-"]) else {
+            return .failed
+        }
+        guard let raw = try? await curl.bounded(by: .milliseconds(timeout + 300), {
+            try await curl.write(input)
+            try await curl.closeInput()
+            return try await curl.readAll(limit: 64 * 1024)
+        }) else { return .failed }
+        // Accept curl exit 0 or 23 (write error if server sent > range) / 18 as long as headers & bytes arrived.
+        guard let parsed = try? LXHTTP.parseRawResponse(raw) else { return .failed }
+        if (300...399).contains(parsed.status), let location = parsed.headers["location"], !location.isEmpty {
+            return .redirect(location)
+        }
+        guard [200, 206].contains(parsed.status), !parsed.body.isEmpty else { return .failed }
+        let contentType = (parsed.headers["content-type"] ?? "").lowercased()
+        if badContentPrefixes.contains(where: { contentType.hasPrefix($0) }) { return .failed }
+        return .playable(url)
+    }
+}
+
 private enum LXHTTP {
     private static let bodyLimit = 512 * 1024
     private static let headerLimit = 24 * 1024
+    private static let maxRedirects = 5
     private static let blockedHeaders: Set<String> = ["host", "content-length", "connection", "proxy-authorization",
                                                       "proxy-connection", "transfer-encoding"]
 
     static func send(_ request: LXHTTPRequest, id: Int) async throws -> LXHTTPResponse {
-        let method = request.method.uppercased()
-        guard ["GET", "HEAD", "POST"].contains(method),
+        let initialMethod = request.method.uppercased()
+        guard ["GET", "HEAD", "POST"].contains(initialMethod),
               request.headers.count <= 24, (100...30000).contains(request.timeout),
-              let destination = LXPublicHTTPS(request.url) else { throw LXMusicSource.Failure.request }
-        let route = try LXHTTPSRoute.current(for: destination.url)
+              let initialDest = LXPublicHTTPS(request.url) else { throw LXMusicSource.Failure.request }
         let timeout = Double(request.timeout) / 1000
-        var outbound = URLRequest(url: destination.url, timeoutInterval: timeout)
-        outbound.httpMethod = method
-        outbound.setValue("Untitled", forHTTPHeaderField: "User-Agent")
+        var validatedHeaders: [(String, String)] = []
         for (key, value) in request.headers {
             let name = key.lowercased()
             guard !blockedHeaders.contains(name), !name.isEmpty, name.utf8.count <= 64,
                   name.utf8.allSatisfy({ $0 > 32 && $0 < 127 && $0 != 58 }),
                   value.utf8.count <= 1024, value.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) else { throw LXMusicSource.Failure.request }
-            outbound.setValue(value, forHTTPHeaderField: key)
+            validatedHeaders.append((key, value))
         }
+        var currentBody: Data?
         if let body = request.body {
-            guard method == "POST", body.utf8.count <= 32768, !body.utf8.contains(0) else { throw LXMusicSource.Failure.request }
-            outbound.httpBody = Data(body.utf8)
+            guard initialMethod == "POST", body.utf8.count <= 32768, !body.utf8.contains(0) else { throw LXMusicSource.Failure.request }
+            currentBody = Data(body.utf8)
         }
-        let address = try await destination.publicAddress()
-        try Task.checkCancellation()
-        switch route {
-        case .direct:
-            return try await direct(outbound, id: id, address: address, timeout: request.timeout)
-        case .systemProxy(let host, let port):
-            // URLSession is subject to App Transport Security, so plain HTTP requests use curl with the same proxy.
-            if destination.url.scheme?.lowercased() == "http" {
-                return try await direct(outbound, id: id, address: address, timeout: request.timeout, proxy: "\(host):\(port)")
+
+        var currentDest = initialDest
+        var currentMethod = initialMethod
+
+        for hop in 0...maxRedirects {
+            try Task.checkCancellation()
+            let route = try LXHTTPSRoute.current(for: currentDest.url)
+            var outbound = URLRequest(url: currentDest.url, timeoutInterval: timeout)
+            outbound.httpMethod = currentMethod
+            outbound.setValue("Untitled", forHTTPHeaderField: "User-Agent")
+            for (key, value) in validatedHeaders {
+                outbound.setValue(value, forHTTPHeaderField: key)
             }
-            return try await proxied(outbound, id: id, timeout: timeout)
+            outbound.httpBody = currentMethod == "POST" ? currentBody : nil
+
+            let response: LXHTTPResponse
+            switch route {
+            case .direct:
+                let address = try await currentDest.publicAddress()
+                try Task.checkCancellation()
+                response = try await direct(outbound, id: id, address: address, timeout: request.timeout)
+            case .systemProxy(let host, let port):
+                // Do not force local DNS lookup when a system proxy handles resolution.
+                if currentDest.url.scheme?.lowercased() == "http" {
+                    response = try await direct(outbound, id: id, address: nil, timeout: request.timeout, proxy: "\(host):\(port)")
+                } else {
+                    response = try await proxied(outbound, id: id, timeout: timeout)
+                }
+            }
+
+            if hop < maxRedirects,
+               let status = response.statusCode, [301, 302, 303, 307, 308].contains(status),
+               let location = response.headers?["location"], !location.isEmpty,
+               let resolved = URL(string: location, relativeTo: currentDest.url)?.absoluteURL,
+               let nextDest = LXPublicHTTPS(resolved.absoluteString) {
+                if [301, 302, 303].contains(status) && currentMethod == "POST" {
+                    currentMethod = "GET"
+                    currentBody = nil
+                }
+                currentDest = nextDest
+                continue
+            }
+            return response
         }
+        throw LXMusicSource.Failure.request
     }
 
     private static func proxied(_ request: URLRequest, id: Int, timeout: TimeInterval) async throws -> LXHTTPResponse {
-        let session = URLSession(configuration: LXHTTPSRoute.proxyConfiguration(timeout: timeout), delegate: LXProxySessionDelegate(), delegateQueue: nil)
+        let session = URLSession(configuration: LXHTTPSRoute.proxyConfiguration(timeout: timeout),
+                                 delegate: LXProxySessionDelegate(allowPublicRedirects: false), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, response.expectedContentLength <= bodyLimit else { throw LXMusicSource.Failure.request }
@@ -376,17 +889,17 @@ private enum LXHTTP {
         return .init(id: id, statusCode: http.statusCode, headers: safeHeaders, body: String(decoding: body, as: UTF8.self))
     }
 
-    private static func direct(_ request: URLRequest, id: Int, address: String, timeout: Int, proxy: String? = nil) async throws -> LXHTTPResponse {
+    private static func direct(_ request: URLRequest, id: Int, address: String?, timeout: Int, proxy: String? = nil) async throws -> LXHTTPResponse {
         guard let url = request.url, let method = request.httpMethod else { throw LXMusicSource.Failure.request }
         let secure = url.scheme?.lowercased() != "http"
         let port = url.port ?? (secure ? 443 : 80)
-        let endpoint = address.contains(":") ? "[\(address)]" : address
         var configuration = ["silent", "globoff", "include", "compressed", "proto = \"=http,https\"", "max-redirs = 0",
                              "max-time = \(request.timeoutInterval)", "max-filesize = \(bodyLimit)"]
         configuration.append(option("url", url.absoluteString))
         if let proxy {
             configuration.append(option("proxy", "http://\(proxy)"))
-        } else {
+        } else if let address {
+            let endpoint = address.contains(":") ? "[\(address)]" : address
             configuration.append(option("connect-to", ":\(port):\(endpoint):\(port)"))
         }
         configuration.append(option("request", method))
@@ -401,12 +914,11 @@ private enum LXHTTP {
             return try await curl.readAll(limit: bodyLimit + headerLimit)
         }
         guard curl.exitStatus == 0 else { throw LXMusicSource.Failure.request }
-        return try response(result, id: id)
+        let parsed = try parseRawResponse(result)
+        return .init(id: id, statusCode: parsed.status, headers: parsed.headers, body: String(decoding: parsed.body, as: UTF8.self))
     }
 
-    // URLSession would resolve the hostname again. Pin the public IP for the connection while
-    // curl keeps the original TLS identity. Pass curl's config over stdin to keep URLs out of argv.
-    private static func option(_ key: String, _ value: String) -> String {
+    fileprivate static func option(_ key: String, _ value: String) -> String {
         let escaped = value.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n")
             .replacingOccurrences(of: "\r", with: "\\r").replacingOccurrences(of: "\t", with: "\\t")
@@ -414,7 +926,7 @@ private enum LXHTTP {
         return "\(key) = \"\(escaped)\""
     }
 
-    private static func response(_ bytes: Data, id: Int) throws -> LXHTTPResponse {
+    fileprivate static func parseRawResponse(_ bytes: Data) throws -> (status: Int, headers: [String: String], body: Data) {
         let separator = Data([13, 10, 13, 10])
         var start = bytes.startIndex
         while let end = bytes.range(of: separator, in: start..<bytes.endIndex), end.lowerBound <= headerLimit {
@@ -428,8 +940,7 @@ private enum LXHTTP {
                 guard let colon = line.firstIndex(of: ":") else { return nil }
                 return (String(line[..<colon]), line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
             }
-            return .init(id: id, statusCode: status, headers: try responseHeaders(headers, status: status),
-                         body: String(decoding: bytes[start...], as: UTF8.self))
+            return (status, try responseHeaders(headers, status: status), Data(bytes[start...]))
         }
         throw LXMusicSource.Failure.request
     }
@@ -492,6 +1003,7 @@ private final class LXProcess: Sendable {
     }
 
     var exitStatus: Int32? { exit.withLock { $0.status } }
+    var isRunning: Bool { exit.withLock { $0.status == nil } && !stopped.withLock { $0 } }
 
     func bounded<Result: Sendable>(by duration: Duration, _ operation: @escaping @Sendable () async throws -> Result) async throws -> Result {
         let outcome: Swift.Result<Result, any Error>
@@ -531,6 +1043,7 @@ private final class LXProcess: Sendable {
         stopped.withLock { done in
             guard !done else { return }
             done = true
+            try? input.close()
             if process.isRunning { process.terminate() }
         }
     }
